@@ -55,9 +55,12 @@ struct UiPass::Impl {
     bgfx::UniformHandle sTex = BGFX_INVALID_HANDLE;
 
     /// The glyph atlas, shared: libgui gives every window the same one (libgui_ui_new_sharing_fonts).
-    bgfx::TextureHandle atlas = BGFX_INVALID_HANDLE;
-    std::uint32_t atlasSize = 0;
-    std::uint64_t atlasVersion = UINT64_MAX;
+    struct Page {
+        bgfx::TextureHandle texture = BGFX_INVALID_HANDLE;
+        std::uint32_t size = 0;
+        std::uint64_t version = UINT64_MAX;
+    };
+    std::vector<Page> atlas;   ///< one per libgui atlas page, by page index
 
     struct Surface {
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;  ///< invalid for the backbuffer
@@ -91,19 +94,32 @@ struct UiPass::Impl {
     }
 
     void uploadAtlas(const UiFrame& f) {
-        if (f.atlas == nullptr || f.atlasSize == 0 || f.atlasVersion == atlasVersion) return;
-        const bgfx::Memory* mem = bgfx::copy(f.atlas, f.atlasSize * f.atlasSize);
-        if (bgfx::isValid(atlas) && atlasSize == f.atlasSize) {
-            bgfx::updateTexture2D(atlas, 0, 0, 0, 0, std::uint16_t(f.atlasSize), std::uint16_t(f.atlasSize), mem);
-        } else {
-            if (bgfx::isValid(atlas)) bgfx::destroy(atlas);
-            atlas = bgfx::createTexture2D(std::uint16_t(f.atlasSize), std::uint16_t(f.atlasSize), false, 1,
-                                          bgfx::TextureFormat::R8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
-                                          nullptr);
-            bgfx::updateTexture2D(atlas, 0, 0, 0, 0, std::uint16_t(f.atlasSize), std::uint16_t(f.atlasSize), mem);
-            atlasSize = f.atlasSize;
+        if (atlas.size() < f.atlasPages.size()) atlas.resize(f.atlasPages.size());
+        for (std::size_t i = 0; i < f.atlasPages.size(); ++i) {
+            const UiFrame::AtlasPage& in = f.atlasPages[i];
+            Page& p = atlas[i];
+            if (in.size == 0 || in.data == nullptr) {
+                // A released slot. libgui never draws from it, so neither does anything here.
+                if (bgfx::isValid(p.texture)) bgfx::destroy(p.texture);
+                p = Page{};
+                continue;
+            }
+            if (in.version == p.version && in.size == p.size) continue;
+            const bgfx::Memory* mem = bgfx::copy(in.data, in.size * in.size);
+            if (!bgfx::isValid(p.texture) || p.size != in.size) {
+                if (bgfx::isValid(p.texture)) bgfx::destroy(p.texture);
+                p.texture = bgfx::createTexture2D(std::uint16_t(in.size), std::uint16_t(in.size), false, 1,
+                                                  bgfx::TextureFormat::R8,
+                                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, nullptr);
+                p.size = in.size;
+            }
+            bgfx::updateTexture2D(p.texture, 0, 0, 0, 0, std::uint16_t(in.size), std::uint16_t(in.size), mem);
+            p.version = in.version;
         }
-        atlasVersion = f.atlasVersion;
+    }
+
+    [[nodiscard]] bgfx::TextureHandle page(std::uint64_t index) const {
+        return index < atlas.size() ? atlas[index].texture : bgfx::TextureHandle{bgfx::kInvalidHandle};
     }
 };
 
@@ -113,7 +129,8 @@ UiPass::~UiPass() {
     if (!impl_) return;
     for (auto& [key, s] : impl_->surfaces)
         if (bgfx::isValid(s.fb)) bgfx::destroy(s.fb);
-    if (bgfx::isValid(impl_->atlas)) bgfx::destroy(impl_->atlas);
+    for (auto& p : impl_->atlas)
+        if (bgfx::isValid(p.texture)) bgfx::destroy(p.texture);
     for (auto t : impl_->images) bgfx::destroy(t);
     if (bgfx::isValid(impl_->program)) bgfx::destroy(impl_->program);
     if (bgfx::isValid(impl_->uScreen)) bgfx::destroy(impl_->uScreen);
@@ -212,7 +229,7 @@ void UiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidth, s
 
     const float screen[4] = {f.logicalWidth, f.logicalHeight, f.scale, 0.0f};
     for (const UiBatch& b : f.batches) {
-        bgfx::TextureHandle t = im.atlas;
+        bgfx::TextureHandle t = im.page(b.texture);   // a glyph batch names its atlas page
         if (b.host) {
             const TextureId id = im.hostTexture ? im.hostTexture(b.texture, im.hostUser) : TextureId::None;
             if (id == TextureId::None) continue;

@@ -9,6 +9,9 @@ namespace cad::shell_libgui::gui {
 
 namespace {
 
+/// The libgui render contract render/shaders/ui/fs_ui.sc is a port of.
+constexpr uint32_t kLibguiContract = 5;
+
 uint32_t toLibgui(Key k, char32_t ch) {
     switch (k) {
         case Key::Left: return LIBGUI_KEY_ARROW_LEFT;
@@ -39,6 +42,13 @@ uint32_t toLibgui(Key k, char32_t ch) {
 
 std::unique_ptr<Surface> Surface::create(std::span<const std::uint8_t> font, const Surface* sharing) {
     if (libgui_abi_version() != LIBGUI_ABI_VERSION) return nullptr;  // header and library disagree
+    // What render/shaders/ui/fs_ui.sc implements. A newer contract means the shader port is stale:
+    // refused here, by name, rather than drawn wrong. See render/shaders/ui/README.md.
+    if (libgui_contract_version() != kLibguiContract) {
+        std::fprintf(stderr, "libgui render contract %u, but vCAD's UI shader implements %u\n",
+                     libgui_contract_version(), kLibguiContract);
+        return nullptr;
+    }
     LibguiUi* ui = sharing ? libgui_ui_new_sharing_fonts(sharing->ui_) : libgui_ui_new(font.data(), font.size());
     if (ui == nullptr) return nullptr;
     // Paper White is vCAD's reference theme and is not ported yet; libgui's light preset stands in
@@ -119,7 +129,11 @@ render::UiFrame Surface::output() const {
     LibguiColor c{};
     libgui_frame_clear_color(ui_, &c);
     f.clear[0] = c.r, f.clear[1] = c.g, f.clear[2] = c.b, f.clear[3] = c.a;
-    f.atlas = libgui_frame_atlas(ui_, &f.atlasSize, &f.atlasVersion);
+    uint64_t np = 0;
+    const LibguiAtlasPage* pages = libgui_frame_atlas_pages(ui_, &np);
+    pages_.clear();
+    for (uint64_t i = 0; i < np; ++i) pages_.push_back({pages[i].data, pages[i].size, pages[i].version});
+    f.atlasPages = pages_;
     return f;
 }
 

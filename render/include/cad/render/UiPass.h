@@ -50,11 +50,15 @@ struct UiFrame {
     float scale = 1;                            ///< physical pixels per logical pixel
     float clear[4]{0, 0, 0, 1};                 ///< straight (not premultiplied) RGBA
 
-    /// The glyph atlas: `atlasSize` x `atlasSize`, one byte of coverage per texel. Re-uploaded only
-    /// when `atlasVersion` changes.
-    const std::uint8_t* atlas = nullptr;
-    std::uint32_t atlasSize = 0;
-    std::uint64_t atlasVersion = 0;
+    /// The glyph atlas, in pages: a batch with `host == false` samples page `texture`. Each page is
+    /// `size` x `size`, one byte of coverage per texel, re-uploaded only when its `version` changes.
+    /// A page of size 0 is a released slot and is never drawn from.
+    struct AtlasPage {
+        const std::uint8_t* data = nullptr;
+        std::uint32_t size = 0;
+        std::uint64_t version = 0;
+    };
+    std::span<const AtlasPage> atlasPages;
 };
 
 /// Needs a running renderer, and today only draws on the bgfx one: `create` says so by name on any

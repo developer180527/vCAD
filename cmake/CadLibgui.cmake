@@ -12,7 +12,15 @@
 include_guard(GLOBAL)
 include(FetchContent)
 
-set(LIBGUI_PIN 7d368585830d2cc99a14e2d7124a61383f996c54 CACHE STRING "libgui commit shell_libgui builds against")
+# A plain variable, not a cache entry. As a cache entry the FIRST value a build folder saw stuck
+# forever: bumping this line did nothing in an existing build, which kept fetching the old libgui and
+# said nothing. To build another commit on purpose, pass -DLIBGUI_PIN_OVERRIDE=<commit>.
+set(LIBGUI_PIN 017ac12d7a54a0f2c82ad1d146d79737efc88471)
+set(LIBGUI_PIN_OVERRIDE "" CACHE STRING "Build this libgui commit instead of the pinned one")
+if(LIBGUI_PIN_OVERRIDE)
+  message(WARNING "libgui: building ${LIBGUI_PIN_OVERRIDE}, not the pinned ${LIBGUI_PIN}")
+  set(LIBGUI_PIN "${LIBGUI_PIN_OVERRIDE}")
+endif()
 
 FetchContent_Declare(libgui
   GIT_REPOSITORY https://github.com/developer180527/libgui.git
