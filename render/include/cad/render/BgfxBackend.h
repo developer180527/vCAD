@@ -77,6 +77,9 @@ public:
     /// size. The caller resizes the CAMetalLayer first (MetalSurface.h).
     void resizeSurface(std::uint32_t width, std::uint32_t height) override;
 
+    kernel::Result<std::unique_ptr<IUiPass>> createUiPass(std::span<const UiAttribute> layout,
+                                                          std::uint32_t stride) override;
+
     struct Impl;
 
 private:

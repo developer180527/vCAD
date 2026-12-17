@@ -1,7 +1,6 @@
-#include "cad/render/UiPass.h"
+#include "BgfxUiPass.h"
 
 #include "BgfxDetail.h"
-#include "cad/render/Renderer.h"
 
 #include <bgfx/bgfx.h>
 
@@ -47,7 +46,7 @@ std::uint32_t rgba8(const float c[4]) {
 
 }  // namespace
 
-struct UiPass::Impl {
+struct BgfxUiPass::Impl {
     bgfx::VertexLayout layout;
     std::uint32_t stride = 0;
     bgfx::ProgramHandle program = BGFX_INVALID_HANDLE;
@@ -123,9 +122,9 @@ struct UiPass::Impl {
     }
 };
 
-UiPass::UiPass(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+BgfxUiPass::BgfxUiPass(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
-UiPass::~UiPass() {
+BgfxUiPass::~BgfxUiPass() {
     if (!impl_) return;
     for (auto& [key, s] : impl_->surfaces)
         if (bgfx::isValid(s.fb)) bgfx::destroy(s.fb);
@@ -137,13 +136,8 @@ UiPass::~UiPass() {
     if (bgfx::isValid(impl_->sTex)) bgfx::destroy(impl_->sTex);
 }
 
-kernel::Result<std::unique_ptr<UiPass>> UiPass::create(IRenderer& renderer, std::span<const UiAttribute> layout,
-                                                       std::uint32_t stride) {
-    if (const auto info = renderer.info(); info.id != "bgfx") {
-        return Error{ErrorCode::Unsupported, "This renderer cannot draw the interface yet.",
-                     "the interface pass is bgfx only; the renderer is '" + info.id + "'"};
-    }
-
+kernel::Result<std::unique_ptr<IUiPass>> BgfxUiPass::create(std::span<const UiAttribute> layout,
+                                                            std::uint32_t stride) {
     const auto expectedCount = std::size(kLayout);
     if (layout.size() != expectedCount) {
         return Error{ErrorCode::Unsupported, "The UI's vertex format is not the one this renderer draws.",
@@ -184,15 +178,15 @@ kernel::Result<std::unique_ptr<UiPass>> UiPass::create(IRenderer& renderer, std:
     impl->program = bgfx::createProgram(vs, fs, true);
     impl->uScreen = bgfx::createUniform("u_screen", bgfx::UniformType::Vec4);
     impl->sTex = bgfx::createUniform("s_tex", bgfx::UniformType::Sampler);
-    return std::unique_ptr<UiPass>(new UiPass(std::move(impl)));
+    return std::unique_ptr<IUiPass>(new BgfxUiPass(std::move(impl)));
 }
 
-void UiPass::setHostTextures(HostTextureFn fn, void* user) {
+void BgfxUiPass::setHostTextures(HostTextureFn fn, void* user) {
     impl_->hostTexture = fn;
     impl_->hostUser = user;
 }
 
-void UiPass::releaseSurface(void* surface) {
+void BgfxUiPass::releaseSurface(void* surface) {
     auto it = impl_->surfaces.find(surface);
     if (it == impl_->surfaces.end()) return;
     if (bgfx::isValid(it->second.fb)) bgfx::destroy(it->second.fb);
@@ -200,7 +194,7 @@ void UiPass::releaseSurface(void* surface) {
     impl_->surfaces.erase(it);
 }
 
-void UiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidth, std::uint32_t pixelHeight) {
+void BgfxUiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidth, std::uint32_t pixelHeight) {
     Impl& im = *impl_;
     Impl::Surface* s = im.surfaceFor(surface, std::max(pixelWidth, 1u), std::max(pixelHeight, 1u));
     if (s == nullptr) return;
@@ -250,7 +244,7 @@ void UiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidth, s
 
 namespace cad::render {
 
-TextureId UiPass::createImage(std::span<const std::uint8_t> rgba, std::uint32_t w, std::uint32_t h) {
+TextureId BgfxUiPass::createImage(std::span<const std::uint8_t> rgba, std::uint32_t w, std::uint32_t h) {
     if (w == 0 || h == 0 || w > 16384 || h > 16384 || rgba.size() != std::size_t(w) * h * 4) return TextureId::None;
     const bgfx::TextureHandle t = bgfx::createTexture2D(std::uint16_t(w), std::uint16_t(h), false, 1,
                                                         bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_NONE,

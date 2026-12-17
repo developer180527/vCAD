@@ -57,8 +57,13 @@ kernel::Result<void> Shell::attach(void* nativeView, std::uint32_t pixelWidth, s
     if (backend == nullptr || controller_.sceneTexture() == render::TextureId::None)
         return kernel::Error{kernel::ErrorCode::Internal, "The renderer did not attach to the window.",
                              "no scene texture in composited mode"};
-    auto pass = render::UiPass::create(*backend, gui::Surface::vertexLayout(), gui::Surface::vertexStride());
+    auto pass = backend->createUiPass(gui::Surface::vertexLayout(), gui::Surface::vertexStride());
     if (!pass) return pass.error();
+    // libgui is asked for its mesh form (gui::Surface enables it). A pass that wants instances needs
+    // the shell to hand those over instead, which it does not yet: refused by name, not drawn empty.
+    if (pass.value()->wants() != render::IUiPass::Geometry::Mesh)
+        return kernel::Error{kernel::ErrorCode::Unsupported, "This renderer draws the interface from instances.",
+                             "shell_libgui hands over libgui's mesh form only"};
     uiPass_ = std::move(pass.value());
     // 64 px cells: a large icon is 32 logical px, so this is sharp at 2x and filters down for 1x.
     icons_ = IconAtlas::build(64);

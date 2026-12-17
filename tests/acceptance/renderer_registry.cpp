@@ -67,3 +67,28 @@ TEST_CASE("the controller refuses a renderer it was asked for and cannot have", 
     REQUIRE(controller.rendererAttempts().size() == 1);
     CHECK(controller.rendererAttempts()[0].id == "no-such-renderer");
 }
+
+namespace {
+
+/// A renderer that implements the seam and nothing else: no interface pass. Stands for a new
+/// backend on its first day, which is the case the default exists for.
+class SceneOnlyRenderer final : public render::IRenderer {
+public:
+    render::Backend handle() noexcept override { return {}; }
+    render::RendererInfo info() const override { return {"scene-only", "none", false}; }
+    render::TextureId sceneTexture() const override { return render::TextureId::None; }
+    void resizeSurface(std::uint32_t, std::uint32_t) override {}
+    kernel::Result<std::vector<std::uint8_t>> captureFrame() override { return std::vector<std::uint8_t>{}; }
+};
+
+}  // namespace
+
+TEST_CASE("a renderer with no interface pass refuses, by name", "[render][registry]") {
+    SceneOnlyRenderer renderer;
+    const render::UiAttribute pos{"pos", 2, 0};
+    auto pass = renderer.createUiPass({&pos, 1}, 8);
+
+    // An error, not a null pass: a shell that got nullptr back would draw a window with no chrome.
+    REQUIRE_FALSE(pass.ok());
+    CHECK(pass.error().detail.find("scene-only") != std::string::npos);
+}

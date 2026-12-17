@@ -44,6 +44,11 @@ const RendererFactory* find(std::string_view id) {
 
 std::span<const RendererFactory> renderers() { return kRenderers; }
 
+kernel::Result<std::unique_ptr<IUiPass>> IRenderer::createUiPass(std::span<const UiAttribute>, std::uint32_t) {
+    return Error{ErrorCode::Unsupported, "This renderer cannot draw the interface.",
+                 "the '" + info().id + "' renderer has no interface pass"};
+}
+
 kernel::Result<std::unique_ptr<IRenderer>> createRenderer(const RendererConfig& config,
                                                           std::string_view preferred,
                                                           std::vector<RendererAttempt>* attempts) {

@@ -4,6 +4,7 @@
 
 #include "cad/render/MetalSurface.h"
 #include "BgfxDetail.h"
+#include "BgfxUiPass.h"
 
 #include <bgfx/bgfx.h>
 #include <bgfx/platform.h>
@@ -1713,6 +1714,12 @@ TextureId BgfxBackend::sceneTexture() const {
 void BgfxBackend::resizeSurface(std::uint32_t width, std::uint32_t height) {
     if (!impl_ || !impl_->initialised || !impl_->config.sceneToTexture) return;
     bgfx::reset(std::max(width, 1u), std::max(height, 1u), BGFX_RESET_NONE);
+}
+
+kernel::Result<std::unique_ptr<IUiPass>> BgfxBackend::createUiPass(std::span<const UiAttribute> layout,
+                                                                    std::uint32_t stride) {
+    if (!ready()) return Error{ErrorCode::InvalidInput, "The renderer is not running."};
+    return BgfxUiPass::create(layout, stride);
 }
 
 }  // namespace cad::render

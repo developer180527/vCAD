@@ -23,7 +23,7 @@ struct LibguiDock;
 struct LibguiUi;
 
 namespace cad::render {
-class UiPass;
+class IUiPass;
 }
 
 namespace cad::shell_libgui {
@@ -126,14 +126,14 @@ private:
     std::span<const std::uint8_t> font_;
     app::Controller controller_;
     std::unique_ptr<gui::Surface> main_;
-    std::unique_ptr<render::UiPass> uiPass_;
+    std::unique_ptr<render::IUiPass> uiPass_;
     LibguiDock* dock_ = nullptr;
     std::uint32_t surfaceWidth_ = 0, surfaceHeight_ = 0;  ///< the window, physical px
     float scale_ = 1.0f;
     Buttons held_;
     std::uint64_t ribbonTab_ = 0;  ///< index into app::partRibbon()
     IconAtlas icons_;
-    render::TextureId iconTexture_ = render::TextureId::None;  ///< the atlas, from the UiPass
+    render::TextureId iconTexture_ = render::TextureId::None;  ///< the atlas, from the interface pass
 public:
     /// A label's measured width at the ribbon's font size, from the last paint; 0 if never painted.
     /// Layout is decided before painting, so the first frame estimates and the next is exact.

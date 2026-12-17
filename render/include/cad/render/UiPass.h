@@ -21,8 +21,6 @@
 
 namespace cad::render {
 
-class IRenderer;
-
 /// One vertex attribute as the toolkit lays it out: a name and a count of 32-bit floats, in order.
 /// The pass knows which names its shader reads and refuses a layout that does not match.
 struct UiAttribute {
@@ -61,45 +59,41 @@ struct UiFrame {
     std::span<const AtlasPage> atlasPages;
 };
 
-/// Needs a running renderer, and today only draws on the bgfx one: `create` says so by name on any
-/// other. ADR 0012 step 3 makes this an interface each renderer provides.
-class UiPass {
+/// Draws an interface. Each renderer provides its own (ADR 0012): ask the running one with
+/// IRenderer::createUiPass. A renderer that cannot draw an interface says so there, by name.
+class IUiPass {
 public:
-    /// Fails, naming the problem, when `layout` is not what the UI shader reads or the shaders did
-    /// not load.
-    static kernel::Result<std::unique_ptr<UiPass>> create(IRenderer&, std::span<const UiAttribute> layout,
-                                                          std::uint32_t stride);
-    ~UiPass();
-    UiPass(const UiPass&) = delete;
-    UiPass& operator=(const UiPass&) = delete;
+    virtual ~IUiPass() = default;
 
-    /// Queues the UI for the next frame into `surface`'s swap chain, or into the backbuffer when
+    /// Which form of the interface's geometry this pass draws. `Mesh`: quads already expanded into
+    /// triangles (libgui_enable_mesh), the only form a renderer that cannot carry six vec4s of
+    /// instance data can take -- bgfx. `Instances`: one instance per primitive, for renderers that
+    /// can (librhi, WebGPU), at about a quarter of the bandwidth.
+    enum class Geometry { Mesh, Instances };
+    [[nodiscard]] virtual Geometry wants() const noexcept = 0;
+
+    /// Queues the UI for the next frame into `surface`'s swap chain, or into the window's own when
     /// `surface` is null. `surface` is a CAMetalLayer on macOS (see MetalSurface.h); the pass keeps
     /// one swap chain per surface and resizes it to `pixelWidth` x `pixelHeight`.
     ///
-    /// Presenting is BgfxBackend's frame, not this: nothing here calls bgfx::frame().
-    void submit(const UiFrame&, void* surface, std::uint32_t pixelWidth, std::uint32_t pixelHeight);
+    /// Presenting is the renderer's frame, not this: nothing here ends a frame.
+    virtual void submit(const UiFrame&, void* surface, std::uint32_t pixelWidth, std::uint32_t pixelHeight) = 0;
 
     /// Forget a surface's swap chain, before the window that owns the layer goes away.
-    void releaseSurface(void* surface);
+    virtual void releaseSurface(void* surface) = 0;
 
     /// Batches the UI marked `host` are drawn with this: return the texture to draw, one this
     /// renderer issued (the scene's, or createImage's), or TextureId::None to skip the batch.
     /// Unset: host batches are skipped.
     using HostTextureFn = TextureId (*)(std::uint64_t texture, void* user);
-    void setHostTextures(HostTextureFn, void* user);
+    virtual void setHostTextures(HostTextureFn, void* user) = 0;
 
     /// Uploads an RGBA8 image the pass owns until it is destroyed, for a host texture such as an
-    /// icon atlas. PREMULTIPLY it first and draw it with libgui's premultiplied image mode: bgfx
-    /// filters in hardware, and straight alpha filtered that way haloes every edge. Returns the
-    /// texture, for a HostTextureFn to hand back, or TextureId::None if the size is wrong.
-    TextureId createImage(std::span<const std::uint8_t> rgba, std::uint32_t width, std::uint32_t height);
-
-    struct Impl;
-
-private:
-    explicit UiPass(std::unique_ptr<Impl>);
-    std::unique_ptr<Impl> impl_;
+    /// icon atlas. PREMULTIPLY it first and draw it with libgui's premultiplied image mode: a
+    /// renderer that filters in hardware haloes every edge of straight alpha. Returns the texture,
+    /// for a HostTextureFn to hand back, or TextureId::None if the size is wrong.
+    virtual TextureId createImage(std::span<const std::uint8_t> rgba, std::uint32_t width,
+                                  std::uint32_t height) = 0;
 };
 
 }  // namespace cad::render

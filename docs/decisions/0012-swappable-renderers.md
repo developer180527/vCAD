@@ -1,6 +1,6 @@
 # 0012 — Renderers are swappable, and chosen at start-up
 
-Status: proposed (11 Nov 2026). Nothing here is implemented; `render/` is bgfx only.
+Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), step 3 on 17 Dec; step 4 is next. `render/` still has one renderer, bgfx.
 Consumers: `render`, `app::Controller`, and all three shells (`shell_qt`, `shell_libgui`, `shell_ios`). Not `abi`: the session keeps its `NullBackend` and is unaffected.
 
 On acceptance this supersedes two earlier statements, and each gets a line pointing here:
@@ -32,6 +32,7 @@ What is not swappable is everything *around* the three interfaces:
    API as "a bgfx texture index" (`std::uint16_t`): `Controller::sceneTexture()`,
    `UiPass::createImage`, `UiPass::HostTextureFn`. `UiPass` is a class, not an interface.
 3. **Every shell includes `BgfxBackend.h`**, for `setShaderDirectory`, a process global.
+   *(Fixed in step 2: the shells include `Renderer.h`. The global itself stayed; see "Order".)*
 4. **The frame's order is bgfx's.** `IFrameSink::submit` ends the frame itself, so the interface
    must be queued *before* the scene is submitted, and the picker advances frames of its own. That
    works because bgfx sorts views by id at `frame()`. An explicit API has no such sort.
@@ -85,7 +86,7 @@ struct RendererConfig {
     NativeSurface surface;         // view == nullptr: offscreen
     Viewport viewport;             // the scene's own target
     bool sceneToTexture = false;   // a shell that draws the viewport as one widget
-    std::string shaderDirectory;   // replaces the setShaderDirectory global
+    std::string shaderDirectory;   // overrides the process default, setShaderDirectory
     float edgeDepthBias = 1.5e-4f;
     float ambient = 0.35f;
 };
@@ -208,10 +209,18 @@ two agree. Compiled shaders live in `shaders/<renderer id>/`.
 
 Each step is one commit, bgfx-only and behaviour-preserving until the last:
 
-1. `TextureId` replaces the `uint16_t` texture index everywhere above `render/`.
-2. `IRenderer`, `RendererConfig`, the registry with bgfx as its only entry; `Controller` and the
-   three shells move to it. `setShaderDirectory` goes.
-3. `IUiPass`, with the bgfx pass behind it.
+1. ✅ `TextureId` replaces the `uint16_t` texture index everywhere above `render/`. (`f475d15`)
+2. ✅ `IRenderer`, `RendererConfig`, the registry with bgfx as its only entry; `Controller` and the
+   three shells move to it. (`80650ce`) **Changed from the plan:** `setShaderDirectory` did not go.
+   It stays as a renderer-neutral process default in `Renderer.h`, which
+   `RendererConfig::shaderDirectory` overrides, because the Qt and iPad shells set it in `main()`
+   before any `Controller` exists to carry it. A renderer asked for by name is that one or an error,
+   already enforced and tested (`tests/acceptance/renderer_registry.cpp`).
+3. ✅ `IUiPass`, with the bgfx pass behind it. **Changed from the plan:** a pass is made by the
+   renderer it belongs to, `IRenderer::createUiPass(layout, stride)`, rather than held and returned
+   by `IRenderer::ui()`, so the vertex-layout check happens where the pass is made. The default
+   refuses by name; `tests/acceptance/renderer_registry.cpp` pins that. Surfaces are still `void*`
+   until step 5, and the shell refuses a pass that wants instances until it can hand them over.
 4. The explicit `present()`.
 5. `NativeSurface`: the layer moves from `Controller` into the bgfx backend.
 6. The conformance suite, parameterised over `renderers()`, with the first pixel references.

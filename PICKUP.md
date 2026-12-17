@@ -1,5 +1,69 @@
 # PICKUP — next session starts here
 
+Updated 17 Dec 2026 on `80650ce` plus the uncommitted libgui update. Verified that day, not remembered.
+**Everything below the line "History" predates Sep–Dec 2026 and has not been re-checked**; some of it
+has since landed (e.g. `SceneBuilder::setSketchOverlay` exists, while the Qt shell still swaps to
+`SketchCanvas`). Treat it as notes, not state.
+
+## Where things stand
+
+- **Two transitions are in progress, both beside the Qt shell, which is untouched:**
+  1. Qt → **libgui**, the user's own GUI library (`~/Developer/libgui`, pre-1.0). `shell_libgui/` is a
+     working shell: ribbon from `app::partRibbon()`, Properties panel, browser, viewport, File menu
+     with native dialogs, an Inventor-matched theme. Host is SDL3 (vcpkg feature `shell-libgui`).
+  2. bgfx → **librhi**, the user's own RHI (`~/Developer/librhi`: Metal 4, Vulkan 1.3, D3D12), with
+     renderers **swappable** so a machine that cannot run librhi falls back to bgfx or WebGPU. The
+     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–3 are
+     done**, step 4 (explicit `present()`) is next.
+- **libgui is pinned** in `cmake/CadLibgui.cmake` (now `017ac12`, render contract 5). The pin is a
+  plain variable: edit the line to move it. `-DLIBGUI_PIN_OVERRIDE=<commit>` builds another on
+  purpose. The shell refuses to start if libgui's contract is not the one `render/shaders/ui/fs_ui.sc`
+  implements; a bump means porting the shader (see `render/shaders/ui/README.md`).
+- **Shared logic lives in `app/`**: `RibbonLayout` (every shell's ribbon, as data) and
+  `ViewportInput` (pointer rules). A shell translates events; it does not decide what they mean.
+- **Tests:** 525 under `ctest --test-dir build`, all passing. Includes 83 SolidCraft reference parts
+  (`tests/oracle/`, `tests/acceptance/oracle_solidcraft.cpp`) checked against answers vCAD did not
+  compute.
+
+## Build
+
+Two trees, both git-ignored:
+
+```bash
+# main tree: core, render, app, Qt shell, all tests
+cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=$HOME/Developer/vcpkg/scripts/buildsystems/vcpkg.cmake \
+      -DVCPKG_TARGET_TRIPLET=arm64-osx -DCAD_BUILD_RENDER=ON
+# libgui shell (tests off), with its own vcpkg tree
+cmake -S . -B build-libgui -DCAD_BUILD_SHELL_LIBGUI=ON -DVCPKG_MANIFEST_FEATURES=shell-libgui
+```
+
+**The Mac overheats on full-parallel builds.** Use `nice -n 15 ninja -j3` and `ctest -j2`.
+
+Scripted checks of the libgui shell: `VCAD_FRAMES=N` (render N frames, quit), `VCAD_COMMANDS=feature.box`,
+`VCAD_PRINT_WINDOW=1` (prints the id for `screencapture -l`). `VCAD_REFERENCE=file.ppm` dumps libgui's
+CPU reference render every frame, which is slow: use it for one screenshot, not a long run.
+
+## Next
+
+1. **ADR 0012 step 4** — an explicit `present()`, so the scene's submit stops ending the frame.
+2. Steps 5–8: `NativeSurface`, the pixel conformance suite over every renderer,
+   the guards, the fallback chain with a start-up crash marker.
+3. Then the librhi backend.
+
+## Known gaps
+
+- Nothing in the shell draws libgui's new triangles or dashed lines, so those shader paths are
+  unseen; ADR 0012 step 6 (conformance against libgui's reference renderer) is what would cover them.
+- The iPad bridge (`shell_ios/Bridge/CadViewport.mm`) was changed in step 2 by one include and has
+  not been built since.
+- `docs/STATUS.md` dates from 12 Sep 2026 and mentions neither libgui nor librhi.
+- Commit `f475d15` is titled for step 1 but also carries the Sep–Nov backlog (217 files: the libgui
+  shell, `RibbonLayout`, `ViewportInput`, the SolidCraft corpus).
+
+---
+
+# History
+
 ## 1. Finish in-place sketching: the overlay draw (small, well-defined)
 
 Everything in-place sketching needs EXCEPT one renderer change is landed and tested. The shell still

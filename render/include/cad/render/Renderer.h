@@ -8,6 +8,7 @@
 
 #include "cad/kernel/Result.h"
 #include "cad/render/Backend.h"
+#include "cad/render/UiPass.h"
 
 #include <cstdint>
 #include <memory>
@@ -82,6 +83,15 @@ public:
 
     /// Reads the scene's colour buffer back as tightly packed RGBA8. The golden-image hook.
     virtual kernel::Result<std::vector<std::uint8_t>> captureFrame() = 0;
+
+    /// This renderer's interface pass, for a shell that draws its own interface (shell_libgui).
+    /// `layout` and `stride` describe the vertices the shell will hand it; a layout the pass's
+    /// shader does not read is refused, naming the attribute. The pass must not outlive the renderer.
+    ///
+    /// The default refuses: a renderer that has no interface pass says so, by name, rather than
+    /// leaving a window whose chrome never draws.
+    virtual kernel::Result<std::unique_ptr<IUiPass>> createUiPass(std::span<const UiAttribute> layout,
+                                                                  std::uint32_t stride);
 };
 
 /// One renderer this build contains.
