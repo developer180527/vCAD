@@ -560,6 +560,13 @@ public:
     /// alone.
     void presentFrame();
 
+    /// presentFrame in two halves, for a shell that records its own work into the same frame:
+    /// submitFrame() records the scene, then the shell records its interface, then endFrame()
+    /// presents. That order -- scene, then what is drawn over it -- is the one every renderer
+    /// draws in. Only valid when presentsDirectly(); otherwise both do nothing.
+    void submitFrame();
+    void endFrame();
+
     [[nodiscard]] bool rendererAttached() const noexcept { return gpu_ != nullptr; }
 
     /// The running renderer, for a shell that draws its own interface through it (shell_libgui's

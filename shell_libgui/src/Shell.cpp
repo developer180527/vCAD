@@ -150,8 +150,10 @@ void Shell::tick(float w, float h, float scale, float dt, float originX, float o
     // Order within the frame: the viewport's size is known once the interface is built, the scene
     // target is resized to it, and only then is the interface submitted -- so the texture it samples
     // is this frame's, at this frame's size. The scene's views run before the interface's.
+    // Scene, then the interface over it, then present: the order every renderer draws in.
+    controller_.submitFrame();
     uiPass_->submit(main_->output(), nullptr, pw, ph);
-    controller_.presentFrame();
+    controller_.endFrame();
     syncTitle();
     if (pendingAction_) {
         auto action = std::move(pendingAction_);

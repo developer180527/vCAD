@@ -89,9 +89,13 @@ private:
 };
 
 class NullFrameSink final : public IFrameSink {
+    std::uint64_t presents_ = 0;
 public:
     void resize(const Viewport& v) override { viewport_ = v; }
     void submit(const SceneFrame&) override;
+    /// Nothing to show. Counted, so a test can tell a frame that was ended from one that was not.
+    void present() override { ++presents_; }
+    [[nodiscard]] std::uint64_t presents() const noexcept { return presents_; }
     [[nodiscard]] Stats lastFrameStats() const override { return stats_; }
 
     /// A copy of the last frame's structure — counts and ids, not geometry. Enough to assert

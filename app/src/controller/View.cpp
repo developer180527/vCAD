@@ -199,11 +199,22 @@ std::string Controller::rendererName() const {
 
 void Controller::presentFrame() {
     if (!gpu_ || !presenting_) return;
+    submitFrame();
+    endFrame();
+}
+
+void Controller::submitFrame() {
+    if (!gpu_ || !presenting_) return;
     const auto t0 = std::chrono::steady_clock::now();
     active_.frames->submit(scene_->frame());
     timing_.submitMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     timing_.captureMs = 0.0;   // the entire point of this path
+}
+
+void Controller::endFrame() {
+    if (!gpu_ || !presenting_) return;
+    active_.frames->present();
 }
 
 kernel::Result<Controller::RenderedFrame> Controller::renderFrame() {
@@ -214,6 +225,7 @@ kernel::Result<Controller::RenderedFrame> Controller::renderFrame() {
     }
     const auto t0 = std::chrono::steady_clock::now();
     active_.frames->submit(scene_->frame());
+    active_.frames->present();   // a capture cannot read a frame that has not ended
     const auto t1 = std::chrono::steady_clock::now();
     auto pixels = gpu_->captureFrame();
     const auto t2 = std::chrono::steady_clock::now();

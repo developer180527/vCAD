@@ -207,7 +207,10 @@ int main(int argc, char** argv) {
     // ── Frames ───────────────────────────────────────────────────────────────────────────
     constexpr int kWarmup = 3;
     constexpr int kFrames = 20;
-    for (int i = 0; i < kWarmup; ++i) gpu.frames->submit(scene.frame());
+    for (int i = 0; i < kWarmup; ++i) {
+        gpu.frames->submit(scene.frame());
+        gpu.frames->present();
+    }
 
     std::vector<double> cpu;
     std::vector<double> gpuMs;
@@ -215,6 +218,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < kFrames; ++i) {
         auto t = Clock::now();
         gpu.frames->submit(scene.frame());
+        gpu.frames->present();
         wall.push_back(msSince(t));
         const auto s = gpu.frames->lastFrameStats();
         cpu.push_back(s.cpuFrameMs);
@@ -413,6 +417,7 @@ int main(int argc, char** argv) {
                 std::printf("baseline update failed: %s\n", r.error().message.c_str());
             } else {
                 gpu.frames->submit(scene.frame());
+                gpu.frames->present();
                 const auto st = gpu.frames->lastFrameStats();
                 std::printf("baseline: scene says %zu instances, backend drew %u in %u calls\n",
                             scene.stats().instances, st.instances, st.drawCalls);

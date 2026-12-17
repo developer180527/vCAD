@@ -283,8 +283,22 @@ public:
 
     virtual void resize(const Viewport&) = 0;
 
-    /// Draw and present. The only per-frame call across the seam.
+    /// Records the scene into the current frame. Does NOT end it (ADR 0012, step 4): other work,
+    /// a shell's interface for one, may be recorded into the same frame after this, and only
+    /// present() ends it. Call submit at most once per frame.
     virtual void submit(const SceneFrame&) = 0;
+
+    /// Ends the frame: everything recorded since the last present() is drawn and shown.
+    ///
+    /// The order a frame is built in is submit, then anything else, then present -- on every
+    /// backend. It used to be that submit also presented, so a shell's interface had to be queued
+    /// BEFORE the scene, which worked only because bgfx sorts its views by id when the frame ends.
+    /// An explicit API draws in the order it is told and cannot reproduce that.
+    ///
+    /// A readback (IPicker, a capture) needs frames of its own to reach the GPU, so it must not run
+    /// between submit and present, where it would end the caller's half-built frame. A backend
+    /// refuses one there, out loud.
+    virtual void present() = 0;
 
     struct Stats {
         std::uint32_t drawCalls = 0;

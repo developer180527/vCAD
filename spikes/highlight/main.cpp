@@ -136,6 +136,7 @@ int main() {
     using Sampled = std::pair<std::size_t, std::vector<std::uint32_t>>;
     const auto sample = [&](const char* label) -> Sampled {
         gpu.frames->submit(scene.frame());
+        gpu.frames->present();
         auto pixels = backend.captureFrame();
         if (!pixels) {
             std::fprintf(stderr, "capture failed: %s\n", pixels.error().message.c_str());
@@ -187,6 +188,7 @@ int main() {
     // picking test drives the scripted null picker by design, and the shell never drove the GPU one.
     // So "picking works" has been an untested claim. This is the test.
     gpu.frames->submit(scene.frame());
+    gpu.frames->present();
 
     const std::uint32_t cx = config.viewport.width / 2;
     const std::uint32_t cy = config.viewport.height / 2;
@@ -270,6 +272,7 @@ int main() {
             // VISIBLE edge is unmistakable, so the measurement takes the best case and the
             // threshold does the judging.
             gpu.frames->submit(scene.frame());
+            gpu.frames->present();
             auto before = backend.captureFrame();
 
             std::size_t best = 0;
@@ -287,6 +290,7 @@ int main() {
                 scene.clearHighlights();
                 scene.setHighlight(slot, render::Highlight::Selected);
                 gpu.frames->submit(scene.frame());
+                gpu.frames->present();
                 auto after = backend.captureFrame();
                 if (!before || !after || before.value().size() != after.value().size()) continue;
 

@@ -85,6 +85,10 @@ target_link_libraries(cad_tests PRIVATE cad::sketch)
 # nothing. Baked in rather than copied beside the binary: the fixture is also the Rust fuzzer's
 # seed corpus, and two copies of a corpus drift.
 target_compile_definitions(cad_tests PRIVATE CAD_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+# Where the compiled shaders are, for the tests that bring up a GPU renderer (frame_order.cpp). Without
+# it a renderer would look beside the test binary, find nothing, and the test would skip as if there
+# were no GPU.
+target_compile_definitions(cad_tests PRIVATE CAD_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders")
 cad_set_warnings(cad_tests)
 
 # The demo plugin is a loadable shared library, which iOS has no concept of for third-party code:

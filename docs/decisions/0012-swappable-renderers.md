@@ -1,6 +1,6 @@
 # 0012 — Renderers are swappable, and chosen at start-up
 
-Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), step 3 on 17 Dec; step 4 is next. `render/` still has one renderer, bgfx.
+Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), steps 3 and 4 on 17 Dec; step 5 is next. `render/` still has one renderer, bgfx.
 Consumers: `render`, `app::Controller`, and all three shells (`shell_qt`, `shell_libgui`, `shell_ios`). Not `abi`: the session keeps its `NullBackend` and is unaffected.
 
 On acceptance this supersedes two earlier statements, and each gets a line pointing here:
@@ -221,7 +221,14 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
    by `IRenderer::ui()`, so the vertex-layout check happens where the pass is made. The default
    refuses by name; `tests/acceptance/renderer_registry.cpp` pins that. Surfaces are still `void*`
    until step 5, and the shell refuses a pass that wants instances until it can hand them over.
-4. The explicit `present()`.
+4. ✅ The explicit `present()`. **Changed from the plan:** it is `IFrameSink::present()`, not
+   `IRenderer::present()`, so submit-then-present is one contract on one interface and holds for
+   `NullBackend` and the spikes too. Readbacks still wait frames for the GPU, so they are refused,
+   with an error, between submit and present rather than ending the caller's frame for it.
+   `Controller::submitFrame()`/`endFrame()` split `presentFrame()` for a shell that records its own
+   work in between; shell_libgui now records scene, then interface, then presents.
+   `tests/acceptance/frame_order.cpp` is the suite's first GPU test: it skips, saying why, where no
+   GPU renderer starts.
 5. `NativeSurface`: the layer moves from `Controller` into the bgfx backend.
 6. The conformance suite, parameterised over `renderers()`, with the first pixel references.
 7. The two guards.

@@ -597,6 +597,9 @@ template <class Make>
 struct BgfxBackend::Impl {
     BgfxConfig config;
     bool initialised = false;
+    /// Between IFrameSink::submit and present. A readback pumps bgfx frames of its own, and here
+    /// that would end the caller's half-built frame, so readbacks refuse while this is set.
+    bool frameOpen = false;
     DiagnosticCallback callback;
 
     /// A CAMetalLayer we created because offscreen mode had no window. Null when the caller
@@ -738,6 +741,11 @@ struct BgfxBackend::Impl {
 kernel::Result<std::vector<std::uint8_t>> BgfxBackend::Impl::readRegion(
     bgfx::TextureHandle target, std::uint32_t x, std::uint32_t y, std::uint32_t w,
     std::uint32_t h) {
+    if (frameOpen) {
+        CAD_WARN(cad::log::Category::Render) << "readback refused: a frame is open (submit without present)";
+        return Error{ErrorCode::InvalidInput, "A readback cannot run inside an open frame.",
+                     "call IFrameSink::present() before picking or capturing"};
+    }
     if (!bgfx::isValid(target) || !bgfx::isValid(pickRegion) || w == 0 || h == 0) {
         return Error{ErrorCode::InvalidInput, "There is nothing to read back."};
     }
@@ -780,6 +788,11 @@ kernel::Result<std::vector<std::uint8_t>> BgfxBackend::Impl::readRegion(
 
 kernel::Result<std::vector<std::uint8_t>> BgfxBackend::Impl::readTarget(
     bgfx::TextureHandle target, bgfx::TextureHandle readback, std::uint32_t w, std::uint32_t h) {
+    if (frameOpen) {
+        CAD_WARN(cad::log::Category::Render) << "readback refused: a frame is open (submit without present)";
+        return Error{ErrorCode::InvalidInput, "A readback cannot run inside an open frame.",
+                     "call IFrameSink::present() before picking or capturing"};
+    }
     if (!bgfx::isValid(target) || !bgfx::isValid(readback) || w == 0 || h == 0) {
         return Error{ErrorCode::InvalidInput, "There is nothing to read back."};
     }
@@ -1078,6 +1091,7 @@ public:
     }
 
     void submit(const SceneFrame& frame) override;
+    void present() override;
     [[nodiscard]] Stats lastFrameStats() const override { return impl_.stats; }
 
 private:
@@ -1181,7 +1195,13 @@ void BgfxFrameSink::submit(const SceneFrame& frame) {
         }
     }
 
+    impl_.frameOpen = true;   // ended by present()
+}
+
+void BgfxFrameSink::present() {
+    if (!impl_.initialised) return;
     impl_.advanceFrame();
+    impl_.frameOpen = false;
 
     // Read timings AFTER the frame: getStats reports the frame just completed. The GPU figure is
     // the one that matters for a scale claim, and it is only meaningful with a real renderer —
@@ -1308,6 +1328,12 @@ void BgfxPicker::readIds(const SceneFrame& frame, std::uint32_t x, std::uint32_t
     // cannot run is not a pick that found nothing.
     if (!impl_.initialised) {
         CAD_WARN(cad::log::Category::Render) << "pick: the renderer is not initialised";
+        return;
+    }
+    if (impl_.frameOpen) {
+        // Before the pick pass is queued, not only at the readback: its draws would land in the
+        // caller's open frame.
+        CAD_WARN(cad::log::Category::Render) << "pick refused: a frame is open (submit without present)";
         return;
     }
     if (!bgfx::isValid(impl_.pick)) {

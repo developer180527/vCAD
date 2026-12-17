@@ -115,7 +115,9 @@ int main(int argc, char** argv) {
     // Two frames. The first lets bgfx create the framebuffer and flush its deferred resource
     // creation; capturing after a single frame reads back an untouched texture.
     gpu.frames->submit(scene.frame());
+    gpu.frames->present();
     gpu.frames->submit(scene.frame());
+    gpu.frames->present();
     const auto stats = gpu.frames->lastFrameStats();
     std::printf("draw calls: %u  instances: %u  triangles: %u  lines: %u\n", stats.drawCalls,
                 stats.instances, stats.triangles, stats.lines);

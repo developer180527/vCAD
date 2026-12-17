@@ -2653,6 +2653,7 @@ CadStatus cad_scene_submit(CadSession handle) {
     return withSession(handle, [&](Session& s) {
         s.scene->setCamera(s.camera.matrices(s.viewport));
         s.backend.frames.submit(s.scene->frame());
+        s.backend.frames.present();
         return CAD_OK;
     });
 }
