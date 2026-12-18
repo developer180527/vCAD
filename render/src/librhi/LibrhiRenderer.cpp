@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string_view>
 #include <unordered_map>
 
@@ -43,6 +45,36 @@ void onValidation(const char* message, size_t length, void* user) {
     ++*static_cast<std::uint64_t*>(user);
     CAD_ERROR(cad::log::Category::Render) << "librhi validation: " << std::string_view(message, length);
 }
+
+/// projection * view, in Mat4's layout (element column c, row r is m[c * 4 + r]), returned as the
+/// four ROWS the shader dots the position with. Rows, not a matrix: nothing for a shader compiler
+/// to read in the other order (render/shaders/common.sh has that story).
+void viewProjRows(const Camera& cam, float rows[4][4]) {
+    const float* a = cam.projection.m;
+    const float* b = cam.view.m;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k) sum += a[k * 4 + r] * b[c * 4 + k];
+            rows[r][c] = sum;
+        }
+}
+
+/// The frame's buffer, as render/shaders/librhi/scene.slang reads it (FrameWords there).
+struct FrameWords {
+    float viewProj[4][4];
+    float section[4];
+    float ambient, edgeBias, width, height;
+    std::uint32_t highlights, highlightCount, pad0, pad1;
+};
+static_assert(sizeof(FrameWords) == 7 * 16);
+
+/// The root words of one draw (scene.slang's header).
+struct DrawWords {
+    std::uint32_t frame, vertices, instances, edgeColour;
+    float offsetX = 0, offsetY = 0;
+    std::uint32_t highlightOnly = 0;
+};
 
 // D3D12 copies rows at a 256-byte pitch; every backend accepts it, so one rule for all.
 constexpr std::uint32_t kRowAlign = 256;
@@ -222,6 +254,16 @@ struct LibrhiRenderer::Impl {
     rhi::BufferHandle readback;
     std::uint32_t width = 0, height = 0;
 
+    // The scene's pipelines. Shaded: [blended][onTop]; edges: [onTop]. Depth is FORWARD-Z (Less,
+    // cleared to 1), set explicitly: librhi's default is reversed-Z, and vCAD's camera is not.
+    std::vector<std::byte> shaderBytes;
+    rhi::PipelineHandle shaded[2][2], edges[2];
+    rhi::BufferHandle frameBuffer;
+    rhi::BufferHandle highlightBuffer;
+    std::uint64_t highlightCapacity = 0;
+    std::vector<std::uint8_t> highlightUploaded;
+    bool highlightsActive = false;
+
     rhi::CommandList open{};   // the frame being recorded: between IFrameSink::submit and present
     bool frameOpen = false;
     rhi::TimelineValue lastFrame = 0;
@@ -260,6 +302,152 @@ struct LibrhiRenderer::Impl {
         readback = {};
     }
 
+    kernel::Result<void> createPipelines() {
+        const char* env = std::getenv("CAD_SHADER_DIR");
+        const std::string base = env != nullptr && *env != '\0'      ? std::string(env)
+                                 : !config.shaderDirectory.empty() ? config.shaderDirectory
+                                 : !shaderDirectory().empty()      ? shaderDirectory()
+                                                                   : std::string("shaders");
+        if (device->backend() != rhi::Backend::Metal)
+            return Error{ErrorCode::Unsupported, "The librhi renderer has shaders for Metal only so far.",
+                         std::string("this device is ") + apiName(device->backend())};
+        const std::string path = base + "/librhi/scene.metallib";
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (raw.empty())
+            return Error{ErrorCode::Unsupported, "The renderer's shaders could not be loaded.",
+                         "expected the compiled librhi shaders at " + path};
+        shaderBytes.resize(raw.size());
+        std::memcpy(shaderBytes.data(), raw.data(), raw.size());
+
+        for (int blended = 0; blended < 2; ++blended)
+            for (int onTop = 0; onTop < 2; ++onTop) {
+                rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_shaded_vs"},
+                                            .fragment = {shaderBytes, "vcad_shaded_fs"},
+                                            .colorCount = 1,
+                                            .depthFormat = rhi::Format::D32Float,
+                                            // No culling: imported CAD mixes windings, and both
+                                            // sides are lit (BgfxBackend's submitBatches).
+                                            .cull = rhi::CullMode::None,
+                                            .blend = blended ? rhi::BlendMode::Alpha : rhi::BlendMode::Opaque,
+                                            // Translucent: blends and writes no depth.
+                                            .disableDepthWrite = blended != 0,
+                                            .debugName = "vcad shaded"};
+                d.colorFormats[0] = rhi::Format::RGBA8Unorm;
+                d.depthCompare = onTop ? rhi::CompareOp::Always : rhi::CompareOp::Less;
+                auto made = device->createGraphicsPipeline(d);
+                if (!made) return fromRhi("build the shaded pipeline", made.error());
+                shaded[blended][onTop] = *made;
+            }
+        for (int onTop = 0; onTop < 2; ++onTop) {
+            rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_edge_vs"},
+                                        .fragment = {shaderBytes, "vcad_edge_fs"},
+                                        .colorCount = 1,
+                                        .depthFormat = rhi::Format::D32Float,
+                                        .cull = rhi::CullMode::None,
+                                        // Edges must not occlude each other, and depth written from
+                                        // a biased primitive corrupts what is drawn after.
+                                        .disableDepthWrite = true,
+                                        .debugName = "vcad edges"};
+            d.colorFormats[0] = rhi::Format::RGBA8Unorm;
+            d.topology = rhi::Topology::LineList;   // a line list: a strip would join unrelated edges
+            // On top: the sketch being edited lies on, or inside, the body it is drawn on.
+            d.depthCompare = onTop ? rhi::CompareOp::Always : rhi::CompareOp::LessEqual;
+            auto made = device->createGraphicsPipeline(d);
+            if (!made) return fromRhi("build the edge pipeline", made.error());
+            edges[onTop] = *made;
+        }
+        auto fb = device->createBuffer({.size = sizeof(FrameWords), .usage = rhi::BufferUsage_Storage,
+                                        .memory = rhi::MemoryKind::Upload, .debugName = "vcad frame"});
+        if (!fb) return fromRhi("create the frame's buffer", fb.error());
+        frameBuffer = *fb;
+        return {};
+    }
+
+    void releasePipelines() {
+        for (auto& row : shaded)
+            for (auto& p : row)
+                if (p.valid()) device->destroy(p), p = {};
+        for (auto& p : edges)
+            if (p.valid()) device->destroy(p), p = {};
+        if (frameBuffer.valid()) device->destroy(frameBuffer), frameBuffer = {};
+        if (highlightBuffer.valid()) device->destroy(highlightBuffer), highlightBuffer = {};
+    }
+
+    /// One byte per element slot, the same table bgfx keeps in a texture: here a storage buffer,
+    /// read by word. Grown, never shrunk, and rewritten only when it changed.
+    std::uint32_t syncHighlights(std::span<const Highlight> highlights) {
+        highlightsActive = std::any_of(highlights.begin(), highlights.end(), [](Highlight h) {
+            // Selection, not hover, earns the thickened edges (BgfxBackend::syncHighlights).
+            return h == Highlight::Selected || h == Highlight::Error;
+        });
+        if (highlights.empty()) return 0;
+        std::vector<std::uint8_t> bytes((highlights.size() + 3) / 4 * 4, 0);
+        for (std::size_t i = 0; i < highlights.size(); ++i) bytes[i] = static_cast<std::uint8_t>(highlights[i]);
+        if (!highlightBuffer.valid() || bytes.size() > highlightCapacity) {
+            if (highlightBuffer.valid()) device->destroy(highlightBuffer);   // frames are waited for
+            highlightCapacity = std::max<std::uint64_t>(bytes.size() * 2, 1024);
+            auto b = device->createBuffer({.size = highlightCapacity, .usage = rhi::BufferUsage_Storage,
+                                           .memory = rhi::MemoryKind::Upload, .debugName = "vcad highlights"});
+            if (!b) {
+                highlightBuffer = {};
+                return 0;
+            }
+            highlightBuffer = *b;
+            highlightUploaded.clear();
+        }
+        if (bytes != highlightUploaded) {
+            std::memcpy(device->mappedPointer(highlightBuffer), bytes.data(), bytes.size());
+            highlightUploaded = std::move(bytes);
+        }
+        return static_cast<std::uint32_t>(highlights.size());
+    }
+
+    void drawBatches(const SceneFrame& frame) {
+        for (const Batch& batch : frame.batches) {
+            if (batch.indexCount == 0 || batch.instances == BufferId::None) continue;
+            const rhi::BufferHandle vb = resources->buffer(batch.vertices), ib = resources->buffer(batch.indices),
+                                    inst = resources->buffer(batch.instances);
+            if (!vb.valid() || !ib.valid() || !inst.valid()) {
+                ++stats.skippedBatches;   // geometry the scene thinks is visible, counted
+                continue;
+            }
+            open->setPipeline(shaded[batch.blended ? 1 : 0][batch.onTop ? 1 : 0]);
+            open->setIndexBuffer(ib, 0, rhi::IndexType::Uint32);
+            open->setUserConstants(DrawWords{frameBuffer.index, vb.index, inst.index, 0});
+            for (const DrawRange& range : batch.ranges) {
+                if (range.instanceCount == 0) continue;
+                stats.instancesRequested += range.instanceCount;
+                open->drawIndexed(batch.indexCount, range.instanceCount, batch.indexOffset, 0, range.instanceOffset, 0);
+                ++stats.drawCalls;
+                stats.instances += range.instanceCount;
+                stats.triangles += (batch.indexCount / 3) * range.instanceCount;
+            }
+        }
+    }
+
+    void drawEdges(const SceneFrame& frame, float offsetX, float offsetY, bool highlightOnly) {
+        for (const EdgeBatch& batch : frame.edgeBatches) {
+            if (batch.vertexCount == 0 || batch.instances == BufferId::None) continue;
+            const rhi::BufferHandle vb = resources->buffer(batch.vertices), inst = resources->buffer(batch.instances);
+            if (!vb.valid() || !inst.valid()) {
+                ++stats.skippedBatches;
+                continue;
+            }
+            const std::uint32_t rgba = std::uint32_t(batch.colour[0]) | std::uint32_t(batch.colour[1]) << 8 |
+                                       std::uint32_t(batch.colour[2]) << 16 | 0xFF000000u;
+            open->setPipeline(edges[batch.onTop ? 1 : 0]);
+            open->setUserConstants(
+                DrawWords{frameBuffer.index, vb.index, inst.index, rgba, offsetX, offsetY, highlightOnly ? 1u : 0u});
+            for (const DrawRange& range : batch.ranges) {
+                if (range.instanceCount == 0) continue;
+                open->drawInstanced(batch.vertexCount, range.instanceCount, batch.vertexOffset, range.instanceOffset, 0);
+                ++stats.drawCalls;
+                stats.lines += (batch.vertexCount / 2) * range.instanceCount;
+            }
+        }
+    }
+
     void submit(const SceneFrame& frame) {
         if (frameOpen) present();   // a second submit ends the first frame rather than losing it
         open = device->beginCommandList(rhi::QueueType::Graphics);
@@ -275,10 +463,41 @@ struct LibrhiRenderer::Impl {
                                 .width = width, .height = height};
         pass.colors[0] = {.texture = colour, .clear = true};
         std::copy(std::begin(frame.background), std::end(frame.background), pass.colors[0].clearColor);
-        open->beginRendering(pass);
-        // Phase 2: the shaded faces and the edges, here.
-        open->endRendering();
         stats = {};
+        // What every draw of the frame shares. Written before the list is submitted, and the previous
+        // frame has been waited for, so the GPU never reads it half-written.
+        FrameWords fw{};
+        viewProjRows(frame.camera, fw.viewProj);
+        if (!frame.sections.empty()) {
+            const SectionPlane& plane = frame.sections.front();
+            fw.section[0] = plane.normal[0];
+            fw.section[1] = plane.normal[1];
+            fw.section[2] = plane.normal[2];
+            fw.section[3] = plane.offset;
+        }
+        fw.ambient = config.ambient;
+        fw.edgeBias = config.edgeDepthBias;
+        fw.width = float(width);
+        fw.height = float(height);
+        fw.highlightCount = syncHighlights(frame.highlights);
+        fw.highlights = fw.highlightCount != 0 ? highlightBuffer.index : 0;
+        std::memcpy(device->mappedPointer(frameBuffer), &fw, sizeof fw);
+
+        open->beginRendering(pass);
+        open->setViewport({.x = 0, .y = 0, .width = float(width), .height = float(height)});
+        open->setScissor(0, 0, width, height);
+        if (frame.showShaded) drawBatches(frame);
+        if (frame.showEdges) {
+            drawEdges(frame, 0, 0, false);
+            // A selected edge is THICK, not only recoloured: the edges again, offset round a ring of
+            // eight, keeping only highlighted fragments (BgfxFrameSink::submit has the reasons).
+            if (highlightsActive) {
+                static constexpr float kRing[8][2]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+                const float spread = 1.5f * std::max(1.0f, config.viewport.devicePixelRatio);
+                for (const auto& o : kRing) drawEdges(frame, o[0] * spread, o[1] * spread, true);
+            }
+        }
+        open->endRendering();
         frameOpen = true;
     }
 
@@ -333,6 +552,7 @@ LibrhiRenderer::~LibrhiRenderer() {
     if (impl_->frameOpen) impl_->present();
     (void)impl_->device->waitIdle();
     impl_->resources.reset();   // its buffers, before the device that made them
+    impl_->releasePipelines();
     impl_->releaseTargets();
 }
 
@@ -368,6 +588,7 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
     }
     impl_->resources = std::make_unique<LibrhiResources>(*impl_->device);
     if (auto r = impl_->createTargets(config.viewport.width, config.viewport.height); !r) return r;
+    if (auto r = impl_->createPipelines(); !r) return r;
     CAD_INFO(cad::log::Category::Render) << "renderer librhi on " << apiName(impl_->device->backend());
     return {};
 }

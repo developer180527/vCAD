@@ -34,7 +34,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -199,4 +201,32 @@ TEST_CASE("renderers agree with each other", "[render][gpu][conformance]") {
             CHECK(r.passed);
         }
     }
+}
+
+/// The librhi renderer while it is being built (ADR 0012, "The librhi renderer, in phases"). It is
+/// not offered yet, so the suite above skips it; this holds it to the same goldens with
+/// $CAD_LIBRHI_INCOMPLETE set, from phase 2 -- the scene -- on. Picking is phase 3. When librhi is
+/// offered (phase 6) the suite above covers it and this goes.
+TEST_CASE("librhi, while it is built, draws the goldens", "[render][gpu][conformance][librhi]") {
+    const auto all = render::renderers();
+    if (std::none_of(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "librhi"; }))
+        SKIP("this build has no librhi renderer");
+#if defined(_WIN32)
+    _putenv_s("CAD_LIBRHI_INCOMPLETE", "1");
+#else
+    setenv("CAD_LIBRHI_INCOMPLETE", "1", 1);
+#endif
+    Controller app;
+    const auto box = setUp(app, "librhi");
+    const auto plain = capture(app);
+    checkGolden(plain, "box", "librhi");
+    app.select(box, false);
+    checkGolden(capture(app), "box-selected", "librhi");
+    // Every draw above was accepted by librhi's validation.
+    CHECK(app.renderer()->info().validationErrors == 0);
+#if defined(_WIN32)
+    _putenv_s("CAD_LIBRHI_INCOMPLETE", "");
+#else
+    unsetenv("CAD_LIBRHI_INCOMPLETE");
+#endif
 }

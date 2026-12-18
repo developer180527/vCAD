@@ -48,8 +48,9 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 1. **Check step 5 on the iPad.** Shells now hand over a view and the bgfx backend makes the
    `CAMetalLayer` (`render/src/MetalSurfaceIOS.mm` takes the `UIView`'s own). The bridge's
    interface did not change, but it has not been built since step 2.
-2. **The librhi renderer, phase 2 of 6** (ADR 0012, "The librhi renderer, in phases"): the scene in
-   Slang, until `CAD_LIBRHI_INCOMPLETE=1 build/tests/cad_tests "[conformance]"` passes for it.
+2. **The librhi renderer, phase 3 of 6** (ADR 0012, "The librhi renderer, in phases"): picking,
+   until `CAD_LIBRHI_INCOMPLETE=1 build/tests/cad_tests "[conformance]"` passes for it whole (today
+   only the centre pick fails; both goldens match bgfx's exactly).
    Build trees need `-DFETCHCONTENT_SOURCE_DIR_LIBRHI=~/Developer/librhi
    -DCAD_SLANGC=~/Developer/tools/slang-2026.19/bin/slangc` (both are set in build/ and
    build-libgui/). The iPad bridge should also call `Controller::setStartupMarker`.

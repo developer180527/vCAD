@@ -1,7 +1,8 @@
 /// The librhi renderer (ADR 0012), while it is being built: what it promises at each phase.
 ///
-/// Phase 1: it is not offered to anyone until it draws what bgfx draws, and asked for on purpose it
-/// comes up, takes the scene's uploads, and draws the background -- every pixel of it.
+/// It is not offered to anyone until it does everything bgfx does, and asked for on purpose it comes
+/// up, takes the scene's uploads and draws the part. Its pictures are held to the goldens in
+/// renderer_conformance.cpp.
 
 #include "cad/app/Controller.h"
 #include "cad/render/Renderer.h"
@@ -65,7 +66,7 @@ TEST_CASE("librhi is not offered while it draws less than bgfx", "[render][librh
     CHECK(r.error().detail.find("CAD_LIBRHI_INCOMPLETE") != std::string::npos);
 }
 
-TEST_CASE("librhi, asked for, comes up and draws the background", "[render][librhi][gpu]") {
+TEST_CASE("librhi, asked for, comes up and draws the part", "[render][librhi][gpu]") {
     if (!built()) SKIP("this build has no librhi renderer (CAD_RENDERER_LIBRHI, or no slangc)");
     Incomplete on("1");
 
@@ -88,11 +89,16 @@ TEST_CASE("librhi, asked for, comes up and draws the background", "[render][libr
     auto frame = c.renderFrame();
     REQUIRE(frame.ok());
     REQUIRE(frame.value().pixels.size() == std::size_t(64) * 48 * 4);
-    std::size_t background = 0;
     const auto& px = frame.value().pixels;
-    for (std::size_t i = 0; i < px.size(); i += 4)
-        background += px[i] == 0 && px[i + 1] == 255 && px[i + 2] == 0 && px[i + 3] == 255;
-    CHECK(background == std::size_t(64) * 48);   // phase 1: the background, and only it
+    const auto isBackground = [&](std::size_t x, std::size_t y) {
+        const std::size_t i = (y * 64 + x) * 4;
+        return px[i] == 0 && px[i + 1] == 255 && px[i + 2] == 0;
+    };
+    // The part at the centre, the background in the corner. Whether it is the RIGHT picture is the
+    // goldens' business (renderer_conformance.cpp, "librhi, while it is built, ...").
+    CHECK_FALSE(isBackground(32, 24));
+    CHECK(isBackground(0, 0));
+    CHECK(c.renderer()->handle().frames->lastFrameStats().drawCalls > 0);
 
     // Uploads went to the GPU, and are counted.
     CHECK(c.renderer()->handle().resources->residentBytes() > 0);

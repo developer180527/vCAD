@@ -73,6 +73,22 @@ if(CAD_HAVE_LIBRHI)
   target_link_libraries(cad_render_librhi PRIVATE rhi::rhi cad::kernel cad::naming cad::document cad::recompute cad::log)
   target_link_libraries(cad_render PRIVATE cad_render_librhi)
   target_compile_definitions(cad_render PRIVATE CAD_HAVE_LIBRHI=1)
+
+  # Its shaders: Slang, compiled ahead of time beside bgfx's, into shaders/librhi/. A metallib on
+  # Apple, the only platform the renderer has run on; SPIR-V and DXIL join when it is built where
+  # Vulkan and D3D12 are (the renderer names the file it could not find).
+  set(_librhi_src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/librhi/scene.slang")
+  set(_librhi_out "${CMAKE_BINARY_DIR}/shaders/librhi")
+  if(APPLE)
+    add_custom_command(OUTPUT "${_librhi_out}/scene.metallib"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${_librhi_out}"
+      COMMAND "${CAD_SLANGC}" "${_librhi_src}" -I "${CAD_LIBRHI_SHADERS}" -warnings-disable 39029
+              -target metallib -o "${_librhi_out}/scene.metallib"
+      DEPENDS "${_librhi_src}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
+      COMMENT "Slang -> metallib: librhi scene shaders")
+    add_custom_target(cad_librhi_shaders DEPENDS "${_librhi_out}/scene.metallib")
+    add_dependencies(cad_render_librhi cad_librhi_shaders)
+  endif()
 endif()
 target_link_libraries(cad_render PUBLIC cad::kernel cad::naming cad::document cad::recompute)
 target_link_libraries(cad_render PRIVATE bgfx::bgfx bgfx::bx)

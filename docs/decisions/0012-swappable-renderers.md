@@ -313,8 +313,18 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
 1. ✅ A device, GPU uploads (one buffer per upload: librhi sub-allocates, so bgfx's arenas are not
    needed), a frame that clears to the background, and a capture. librhi's validation found a
    missing layout transition on the first run; the test failed on it before the fix.
-2. The scene: shaded faces and edges in Slang, pulling vertices by index (librhi has no vertex
-   buffers), held to the scene conformance goldens within the measured tolerance.
+2. ✅ The scene: shaded faces and edges in Slang (`render/shaders/librhi/scene.slang`, a port of
+   the bgfx shaders number for number), compiled to a metallib at build time. Vertices and
+   instances are pulled from storage buffers as raw 32-bit words, not structs: `CadVertex` is 28
+   bytes and a `float3` member is 16-aligned in some of Slang's layouts. The camera goes to the
+   shader as four rows of projection × view computed on the CPU, so there is no matrix order to
+   get wrong; depth is forward-Z set explicitly (librhi's default is reversed-Z); the highlight
+   table is a storage buffer of bytes rather than a texture. Against the bgfx goldens it is
+   **identical: MAE 0** on both scenes, on Metal; a dimmed fill light fails the plain scene
+   (red-checked). `renderer_conformance.cpp` holds it to the goldens with
+   `CAD_LIBRHI_INCOMPLETE=1` until it is offered. **Not checked by any picture yet:** the
+   section plane, translucent and on-top batches, the sketch overlay; Metal only (SPIR-V and DXIL
+   are not built).
 3. Picking: the id pass, and point, rectangle and aperture picks.
 4. Presenting: a swapchain on the CAMetalLayer (`MetalSurface`), frames in flight, and the scene
    in a texture for shell_libgui.
