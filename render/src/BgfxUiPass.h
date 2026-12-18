@@ -23,6 +23,8 @@ public:
     void releaseSurface(void* surface) override;
     void setHostTextures(HostTextureFn, void* user) override;
     TextureId createImage(std::span<const std::uint8_t> rgba, std::uint32_t width, std::uint32_t height) override;
+    kernel::Result<std::vector<std::uint8_t>> capture(const UiFrame&, std::uint32_t width,
+                                                      std::uint32_t height) override;
 
     struct Impl;
 

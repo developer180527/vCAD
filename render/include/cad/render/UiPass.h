@@ -18,6 +18,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace cad::render {
 
@@ -94,6 +95,15 @@ public:
     /// for a HostTextureFn to hand back, or TextureId::None if the size is wrong.
     virtual TextureId createImage(std::span<const std::uint8_t> rgba, std::uint32_t width,
                                   std::uint32_t height) = 0;
+
+    /// Draws `frame` into an offscreen `width` x `height` target and reads it back: tightly packed
+    /// RGBA8, top-left origin, the frame's clear colour under it. The checking hook -- what is
+    /// compared against libgui's CPU reference renderer (ADR 0012, step 6b) -- not a drawing path.
+    ///
+    /// A readback waits frames of its own, so call it OUTSIDE a frame: never between a scene's
+    /// submit and present, where it would end that frame for the caller.
+    virtual kernel::Result<std::vector<std::uint8_t>> capture(const UiFrame& frame, std::uint32_t width,
+                                                              std::uint32_t height) = 0;
 };
 
 }  // namespace cad::render

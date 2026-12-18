@@ -1,6 +1,6 @@
 # 0012 — Renderers are swappable, and chosen at start-up
 
-Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), steps 3 and 4 on 17 Dec, 6a on 18 Dec; 6b is next, then 5. `render/` still has one renderer, bgfx.
+Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), steps 3 and 4 on 17 Dec, 6a and 6b on 18 Dec; 5 is next. `render/` still has one renderer, bgfx.
 Consumers: `render`, `app::Controller`, and all three shells (`shell_qt`, `shell_libgui`, `shell_ios`). Not `abi`: the session keeps its `NullBackend` and is unaffected.
 
 On acceptance this supersedes two earlier statements, and each gets a line pointing here:
@@ -241,8 +241,13 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
    - It found a real bug at once: bgfx's frame sink and picker were function-local statics bound to
      the first backend a process made, so every later one drew and picked through a destroyed one's
      state. Fixed; `frame_order.cpp` pins it.
-   - **6b, the interface pass** against libgui's reference renderer: not yet. It needs the pass to
-     draw into a texture that can be read back.
+   - ✅ **6b, the interface pass** (`shell_libgui/tests/ui_conformance.cpp`, ctest `ui_conformance`
+     in the libgui tree): `IUiPass::capture` draws a frame offscreen and reads it back, and every
+     libgui conformance scene that needs no input is drawn through the running renderer and against
+     libgui's CPU reference, at 1x and 2x. Its own program because only `shell_libgui` may link
+     libgui. Measured on bgfx/Metal, 18 Dec 2026: all 20 agree to within 1 of 255, so the limits are
+     tight (mean 0.25, 0.1% of pixels beyond 24). Breaking the shader's triangle branch, or turning
+     dashes solid, fails exactly the scenes that use them, at both scales.
 7. The two guards.
 8. The fallback chain and the start-up marker, tested with a renderer built to fail.
 

@@ -95,3 +95,15 @@ add_custom_command(
 add_custom_target(vcad_libgui_shaders ALL DEPENDS "${_stamp}")
 add_dependencies(vcad_libgui_shaders cad_shaders cad_ui_shaders)
 add_dependencies(vcad_libgui vcad_libgui_shaders)
+
+# The interface pass against libgui's reference renderer (ADR 0012, step 6b). Its own program because
+# only this directory may link libgui. Exit 77 is ctest's "skipped": no GPU renderer could start.
+add_executable(vcad_ui_conformance tests/ui_conformance.cpp src/gui/Gui.cpp "${_font_cpp}")
+target_include_directories(vcad_ui_conformance PRIVATE src)
+target_link_libraries(vcad_ui_conformance PRIVATE cad_render libgui::libgui)
+target_compile_definitions(vcad_ui_conformance PRIVATE CAD_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders")
+cad_set_warnings(vcad_ui_conformance)
+add_dependencies(vcad_ui_conformance cad_shaders cad_ui_shaders)
+add_test(NAME ui_conformance COMMAND vcad_ui_conformance)
+set_tests_properties(ui_conformance PROPERTIES SKIP_RETURN_CODE 77 LABELS "gpu;conformance")
+

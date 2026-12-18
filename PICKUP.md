@@ -13,8 +13,8 @@ has since landed (e.g. `SceneBuilder::setSketchOverlay` exists, while the Qt she
      with native dialogs, an Inventor-matched theme. Host is SDL3 (vcpkg feature `shell-libgui`).
   2. bgfx → **librhi**, the user's own RHI (`~/Developer/librhi`: Metal 4, Vulkan 1.3, D3D12), with
      renderers **swappable** so a machine that cannot run librhi falls back to bgfx or WebGPU. The
-     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–4 and 6a
-     are done**; 6b (interface pass against libgui's reference), then 5, are next.
+     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–4 and 6
+     are done**; step 5 (`NativeSurface`) is next.
 - **libgui is pinned** in `cmake/CadLibgui.cmake` (now `017ac12`, render contract 5). The pin is a
   plain variable: edit the line to move it. `-DLIBGUI_PIN_OVERRIDE=<commit>` builds another on
   purpose. The shell refuses to start if libgui's contract is not the one `render/shaders/ui/fs_ui.sc`
@@ -45,19 +45,17 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 
 ## Next
 
-1. **ADR 0012 step 6b** — the interface pass checked against libgui's CPU reference renderer, which
-   needs the pass to draw into a readable texture. Then **step 5**, `NativeSurface`: shells hand over
-   a view and each renderer makes its own surface (the `CAMetalLayer` moves out of `Controller`).
+1. **ADR 0012 step 5** — `NativeSurface`: shells hand over a view and each renderer makes its own
+   surface (the `CAMetalLayer` moves out of `Controller`). Touches the iPad bridge.
 2. Steps 7–8: `NativeSurface`, the pixel conformance suite over every renderer,
    the guards, the fallback chain with a start-up crash marker.
 3. Then the librhi backend.
 
 ## Known gaps
 
-- Nothing in the shell draws libgui's new triangles or dashed lines, so those shader paths are
-  unseen; ADR 0012 step 6b (conformance against libgui's reference renderer) is what would cover them.
-- GPU tests (`[gpu]`: `frame_order.cpp`, `renderer_conformance.cpp`) skip on CI, which has no GPU.
-  They run on a developer's Mac.
+- GPU tests skip on CI, which has no GPU, and run on a developer's Mac: `[gpu]` in `build/`
+  (`frame_order.cpp`, `renderer_conformance.cpp`) and `ui_conformance` in `build-libgui/`.
+  `vcad_ui_conformance <folder>` writes each scene's two images there, for a person to compare.
 - The iPad bridge (`shell_ios/Bridge/CadViewport.mm`) was changed in step 2 by one include and has
   not been built since.
 - `docs/STATUS.md` dates from 12 Sep 2026 and mentions neither libgui nor librhi.

@@ -38,6 +38,9 @@ constexpr Expected kLayout[] = {
 /// torn-off panel's window is a view of its own. 64 windows is far past any real layout.
 constexpr bgfx::ViewId kFirstUiView = 16;
 constexpr std::uint32_t kMaxSurfaces = 64;
+/// capture()'s two views, after every window's: the draw, then the copy out of it.
+constexpr bgfx::ViewId kCaptureView = kFirstUiView + kMaxSurfaces;
+constexpr bgfx::ViewId kCaptureBlitView = kCaptureView + 1;
 
 std::uint32_t rgba8(const float c[4]) {
     const auto u8 = [](float f) { return std::uint32_t(std::lround(std::clamp(f, 0.0f, 1.0f) * 255.0f)); };
@@ -117,6 +120,9 @@ struct BgfxUiPass::Impl {
         }
     }
 
+    /// Draws a frame into one view: what submit and capture share.
+    void record(const UiFrame&, bgfx::ViewId, bgfx::FrameBufferHandle, std::uint32_t w, std::uint32_t h);
+
     [[nodiscard]] bgfx::TextureHandle page(std::uint64_t index) const {
         return index < atlas.size() ? atlas[index].texture : bgfx::TextureHandle{bgfx::kInvalidHandle};
     }
@@ -195,16 +201,20 @@ void BgfxUiPass::releaseSurface(void* surface) {
 }
 
 void BgfxUiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidth, std::uint32_t pixelHeight) {
-    Impl& im = *impl_;
-    Impl::Surface* s = im.surfaceFor(surface, std::max(pixelWidth, 1u), std::max(pixelHeight, 1u));
+    Impl::Surface* s = impl_->surfaceFor(surface, std::max(pixelWidth, 1u), std::max(pixelHeight, 1u));
     if (s == nullptr) return;
+    impl_->record(f, s->view, s->fb, s->w, s->h);
+}
 
-    bgfx::setViewFrameBuffer(s->view, s->fb);
-    bgfx::setViewRect(s->view, 0, 0, std::uint16_t(s->w), std::uint16_t(s->h));
-    bgfx::setViewClear(s->view, BGFX_CLEAR_COLOR, rgba8(f.clear));
+void BgfxUiPass::Impl::record(const UiFrame& f, bgfx::ViewId view, bgfx::FrameBufferHandle fb, std::uint32_t w,
+                              std::uint32_t h) {
+    Impl& im = *this;
+    bgfx::setViewFrameBuffer(view, fb);
+    bgfx::setViewRect(view, 0, 0, std::uint16_t(w), std::uint16_t(h));
+    bgfx::setViewClear(view, BGFX_CLEAR_COLOR, rgba8(f.clear));
     // Submission order IS paint order for a UI; the default sort would reorder by state.
-    bgfx::setViewMode(s->view, bgfx::ViewMode::Sequential);
-    bgfx::touch(s->view);
+    bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
+    bgfx::touch(view);
 
     im.uploadAtlas(f);
     if (f.vertexCount == 0 || f.indices.empty()) return;
@@ -236,8 +246,37 @@ void BgfxUiPass::submit(const UiFrame& f, void* surface, std::uint32_t pixelWidt
         bgfx::setIndexBuffer(&tib, b.firstIndex, b.indexCount);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                        BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
-        bgfx::submit(s->view, im.program);
+        bgfx::submit(view, im.program);
     }
+}
+
+kernel::Result<std::vector<std::uint8_t>> BgfxUiPass::capture(const UiFrame& f, std::uint32_t w, std::uint32_t h) {
+    if (w == 0 || h == 0 || w > 8192 || h > 8192)
+        return Error{ErrorCode::InvalidInput, "There is nothing to capture.", "a target of zero or huge size"};
+    const auto caps = bgfx::getCaps()->supported;
+    if ((caps & BGFX_CAPS_TEXTURE_BLIT) == 0 || (caps & BGFX_CAPS_TEXTURE_READ_BACK) == 0)
+        return Error{ErrorCode::Unsupported, "This graphics device cannot read textures back."};
+
+    // RGBA8 and not an sRGB view: libgui's values are already sRGB-encoded, like its reference's.
+    const bgfx::TextureHandle target = bgfx::createTexture2D(std::uint16_t(w), std::uint16_t(h), false, 1,
+                                                             bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT);
+    const bgfx::FrameBufferHandle fb = bgfx::createFrameBuffer(1, &target, false);
+    const bgfx::TextureHandle readback = bgfx::createTexture2D(
+        std::uint16_t(w), std::uint16_t(h), false, 1, bgfx::TextureFormat::RGBA8,
+        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+
+    impl_->record(f, kCaptureView, fb, w, h);
+    bgfx::blit(kCaptureBlitView, readback, 0, 0, target);
+    std::vector<std::uint8_t> pixels(std::size_t(w) * h * 4);
+    const std::uint32_t ready = bgfx::readTexture(readback, pixels.data());
+    bool done = false;
+    for (int guard = 0; guard < 16 && !done; ++guard) done = bgfx::frame() >= ready;
+
+    bgfx::destroy(fb);
+    bgfx::destroy(target);
+    bgfx::destroy(readback);
+    if (!done) return Error{ErrorCode::Internal, "The interface capture never became ready.", "waited 16 frames"};
+    return pixels;
 }
 
 }  // namespace cad::render
