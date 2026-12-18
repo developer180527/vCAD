@@ -42,6 +42,11 @@ Controller::Controller() {
 Controller::~Controller() {
     // The renderer owns its surface (ADR 0012 step 5) and releases it after its own shutdown.
     gpu_.reset();
+    // An orderly shutdown is not a crash, even before the first frame ended: a shell that failed at
+    // something after the renderer came up, and returned, unwinds through here. Left "starting",
+    // the next launch recorded the renderer as crashed and, with no other renderer, refused to
+    // start at all. A crash never runs this, so the marker still catches the case it exists for.
+    settleRenderer();
 }
 
 void Controller::onDocumentChanged(std::function<void()> fn) { documentChanged_ = std::move(fn); }

@@ -253,3 +253,24 @@ TEST_CASE("the controller clears the marker when the first frame ends", "[render
     REQUIRE(controller.renderFrame().ok());
     CHECK_FALSE(fs::exists(file));
 }
+
+TEST_CASE("a controller that shuts down before its first frame has not crashed", "[render][fallback][marker][gpu]") {
+    // The marker is for a renderer that takes the PROCESS down. A shell that brings the renderer up,
+    // then fails at something else and exits normally -- the libgui shell when its interface shaders
+    // are missing, a window closed before it ever painted -- unwinds through this destructor, and
+    // nothing that unwinds crashed. Left behind, its "starting" line was read at the next launch as a
+    // crash of the only renderer, and every launch after that refused to start.
+    const std::string file = markerFile("shutdown");
+#if defined(CAD_SHADER_DIR)
+    render::setShaderDirectory(CAD_SHADER_DIR);
+#endif
+    {
+        app::Controller controller;
+        controller.setStartupMarker(file);
+        auto r = controller.attachRenderer(64, 64);
+        if (!r) SKIP("no GPU renderer starts here: " << r.error().message);
+        REQUIRE(fs::exists(file));   // up, no frame yet: still starting
+    }
+    CHECK_FALSE(fs::exists(file));
+    CHECK(render::StartupMarker(file).crashedRenderers().empty());
+}

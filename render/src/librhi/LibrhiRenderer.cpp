@@ -802,7 +802,11 @@ bool librhiAvailable(std::string* why) {
     if (const char* v = std::getenv("CAD_LIBRHI_INCOMPLETE"); v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0)
         return true;
     if (why != nullptr)
-        *why = "incomplete: it draws the background only so far (ADR 0012, librhi phase 1 of 6); set "
+        // Keep in step with ADR 0012's phase list: this is the line a user reads when they ask why
+        // librhi was not used, and it said "background only" for two phases after that stopped
+        // being true.
+        *why = "incomplete: it draws and picks the scene offscreen, but cannot yet present to a window "
+               "or draw the interface (ADR 0012, librhi phases 1-3 of 6 done); set "
                "CAD_LIBRHI_INCOMPLETE=1 to try it";
     return false;
 }
