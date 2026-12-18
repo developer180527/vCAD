@@ -132,10 +132,21 @@ public:
 
     [[nodiscard]] std::uint64_t residentBytes() const override { return resident_; }
 
-    /// The buffer behind an id, for drawing: invalid for an id this never issued.
-    [[nodiscard]] rhi::BufferHandle buffer(BufferId id) const {
+    /// The buffer behind an id, for drawing: invalid for an id this never issued. Noted as used by
+    /// the frame being recorded, which stamps it with its timeline value when submitted (stamp).
+    [[nodiscard]] rhi::BufferHandle buffer(BufferId id) {
         const auto it = entries_.find(static_cast<std::uint64_t>(id));
-        return it == entries_.end() ? rhi::BufferHandle{} : it->second.buffer;
+        if (it == entries_.end()) return {};
+        recorded_.push_back(it->first);
+        return it->second.buffer;
+    }
+
+    /// Every buffer drawn from since the last stamp was submitted as `value`: the GPU may read it
+    /// until the queue completes that value, and the CPU must not write it before then.
+    void stamp(rhi::TimelineValue value) {
+        for (const std::uint64_t id : recorded_)
+            if (const auto it = entries_.find(id); it != entries_.end()) it->second.lastUse = value;
+        recorded_.clear();
     }
 
     void releaseAll() {
@@ -149,6 +160,7 @@ private:
     struct Entry {
         rhi::BufferHandle buffer;
         std::uint64_t bytes = 0;
+        rhi::TimelineValue lastUse = 0;   ///< the last submission that read it (stamp)
     };
     struct Slot {
         BufferId id = BufferId::None;
@@ -179,8 +191,8 @@ private:
     }
 
     void drop(Entry& e) {
-        // Phase 1 frames are waited for before the next is recorded (LibrhiRenderer::Impl::present),
-        // so nothing in flight can still be reading this buffer.
+        // Safe with frames in flight: librhi defers the destroy until every queue has finished the
+        // work submitted before it (rhi.h, rhiDestroyBuffer).
         if (e.buffer.valid()) dev_.destroy(e.buffer);
         resident_ -= e.bytes;
         e = {};
@@ -210,7 +222,12 @@ private:
         Slot& slot = byKey_[{kind, key}];
         if (slot.id != BufferId::None && slot.revision == revision) return slot.id;   // unchanged: nothing sent
         auto it = entries_.find(static_cast<std::uint64_t>(slot.id));
-        if (it != entries_.end() && slot.capacity >= bytes) {
+        // In place only when no frame still in flight reads it: the GPU would see half the old
+        // contents and half the new. Otherwise a fresh buffer, and the old one's destroy waits for
+        // the GPU (drop). Frames run at most two ahead, so dragging in a sketch alternates two.
+        const bool idle = it != entries_.end() &&
+                          it->second.lastUse <= dev_.completedValue(rhi::QueueType::Graphics);
+        if (it != entries_.end() && slot.capacity >= bytes && idle) {
             // In place: an editing session keeps one buffer however long it runs.
             std::memcpy(dev_.mappedPointer(it->second.buffer), data, bytes);
             slot.revision = revision;
@@ -243,6 +260,7 @@ private:
     std::unordered_map<std::pair<int, std::uint64_t>, Slot, KeyHash> byKey_;
     std::uint64_t next_ = 1;
     std::uint64_t resident_ = 0;
+    std::vector<std::uint64_t> recorded_;   ///< ids drawn from since the last stamp
 };
 
 // ── the renderer ──────────────────────────────────────────────────────────────────────────────────
@@ -267,10 +285,20 @@ struct LibrhiRenderer::Impl {
     rhi::PipelineHandle pickShaded[2][2], pickEdges[2];
     rhi::TextureHandle ids;
     rhi::BufferHandle idReadback;
-    rhi::BufferHandle frameBuffer;
-    rhi::BufferHandle highlightBuffer;
-    std::uint64_t highlightCapacity = 0;
-    std::vector<std::uint8_t> highlightUploaded;
+    // What the CPU writes every frame, one set per frame in flight: a frame's constants and its
+    // highlight table are read by the GPU until that frame completes, and the next frame is recorded
+    // meanwhile. Used in turn; a set is waited for only if the GPU is still on the frame before last.
+    static constexpr std::size_t kFramesInFlight = 2;
+    struct FrameSlot {
+        rhi::BufferHandle words;
+        rhi::BufferHandle highlights;
+        std::uint64_t highlightCapacity = 0;
+        std::vector<std::uint8_t> highlightUploaded;
+        rhi::TimelineValue lastUse = 0;   ///< the submission that last read this set
+    };
+    FrameSlot slots[kFramesInFlight];
+    std::uint64_t slotCount = 0;
+    FrameSlot* slot = &slots[0];   // the set the frame being recorded uses
     bool highlightsActive = false;
 
     // Presenting (phase 4). The layer is made on the shell's view, as the bgfx renderer makes its
@@ -420,10 +448,12 @@ struct LibrhiRenderer::Impl {
             if (!made) return fromRhi("build the present pipeline", made.error());
             presentPipeline = *made;
         }
-        auto fb = device->createBuffer({.size = sizeof(FrameWords), .usage = rhi::BufferUsage_Storage,
-                                        .memory = rhi::MemoryKind::Upload, .debugName = "vcad frame"});
-        if (!fb) return fromRhi("create the frame's buffer", fb.error());
-        frameBuffer = *fb;
+        for (FrameSlot& f : slots) {
+            auto fb = device->createBuffer({.size = sizeof(FrameWords), .usage = rhi::BufferUsage_Storage,
+                                            .memory = rhi::MemoryKind::Upload, .debugName = "vcad frame"});
+            if (!fb) return fromRhi("create the frame's buffer", fb.error());
+            f.words = *fb;
+        }
         return {};
     }
 
@@ -436,8 +466,11 @@ struct LibrhiRenderer::Impl {
             for (auto& p : *set)
                 if (p.valid()) device->destroy(p), p = {};
         if (presentPipeline.valid()) device->destroy(presentPipeline), presentPipeline = {};
-        if (frameBuffer.valid()) device->destroy(frameBuffer), frameBuffer = {};
-        if (highlightBuffer.valid()) device->destroy(highlightBuffer), highlightBuffer = {};
+        for (FrameSlot& f : slots) {
+            if (f.words.valid()) device->destroy(f.words);
+            if (f.highlights.valid()) device->destroy(f.highlights);
+            f = FrameSlot{};
+        }
     }
 
     /// One byte per element slot, the same table bgfx keeps in a texture: here a storage buffer,
@@ -450,21 +483,22 @@ struct LibrhiRenderer::Impl {
         if (highlights.empty()) return 0;
         std::vector<std::uint8_t> bytes((highlights.size() + 3) / 4 * 4, 0);
         for (std::size_t i = 0; i < highlights.size(); ++i) bytes[i] = static_cast<std::uint8_t>(highlights[i]);
-        if (!highlightBuffer.valid() || bytes.size() > highlightCapacity) {
-            if (highlightBuffer.valid()) device->destroy(highlightBuffer);   // frames are waited for
-            highlightCapacity = std::max<std::uint64_t>(bytes.size() * 2, 1024);
-            auto b = device->createBuffer({.size = highlightCapacity, .usage = rhi::BufferUsage_Storage,
+        FrameSlot& f = *slot;   // this frame's set: nothing in flight reads it (nextSlot waited)
+        if (!f.highlights.valid() || bytes.size() > f.highlightCapacity) {
+            if (f.highlights.valid()) device->destroy(f.highlights);   // deferred until the GPU is done
+            f.highlightCapacity = std::max<std::uint64_t>(bytes.size() * 2, 1024);
+            auto b = device->createBuffer({.size = f.highlightCapacity, .usage = rhi::BufferUsage_Storage,
                                            .memory = rhi::MemoryKind::Upload, .debugName = "vcad highlights"});
             if (!b) {
-                highlightBuffer = {};
+                f.highlights = {};
                 return 0;
             }
-            highlightBuffer = *b;
-            highlightUploaded.clear();
+            f.highlights = *b;
+            f.highlightUploaded.clear();
         }
-        if (bytes != highlightUploaded) {
-            std::memcpy(device->mappedPointer(highlightBuffer), bytes.data(), bytes.size());
-            highlightUploaded = std::move(bytes);
+        if (bytes != f.highlightUploaded) {
+            std::memcpy(device->mappedPointer(f.highlights), bytes.data(), bytes.size());
+            f.highlightUploaded = std::move(bytes);
         }
         return static_cast<std::uint32_t>(highlights.size());
     }
@@ -480,7 +514,7 @@ struct LibrhiRenderer::Impl {
             }
             open->setPipeline((pick ? pickShaded : shaded)[batch.blended ? 1 : 0][batch.onTop ? 1 : 0]);
             open->setIndexBuffer(ib, 0, rhi::IndexType::Uint32);
-            open->setUserConstants(DrawWords{frameBuffer.index, vb.index, inst.index, 0});
+            open->setUserConstants(DrawWords{slot->words.index, vb.index, inst.index, 0});
             for (const DrawRange& range : batch.ranges) {
                 if (range.instanceCount == 0) continue;
                 stats.instancesRequested += range.instanceCount;
@@ -504,7 +538,7 @@ struct LibrhiRenderer::Impl {
                                        std::uint32_t(batch.colour[2]) << 16 | 0xFF000000u;
             open->setPipeline((pick ? pickEdges : edges)[batch.onTop ? 1 : 0]);
             open->setUserConstants(
-                DrawWords{frameBuffer.index, vb.index, inst.index, rgba, offsetX, offsetY, highlightOnly ? 1u : 0u});
+                DrawWords{slot->words.index, vb.index, inst.index, rgba, offsetX, offsetY, highlightOnly ? 1u : 0u});
             for (const DrawRange& range : batch.ranges) {
                 if (range.instanceCount == 0) continue;
                 open->drawInstanced(batch.vertexCount, range.instanceCount, batch.vertexOffset, range.instanceOffset, 0);
@@ -531,8 +565,26 @@ struct LibrhiRenderer::Impl {
         fw.width = float(width);
         fw.height = float(height);
         fw.highlightCount = syncHighlights(frame.highlights);
-        fw.highlights = fw.highlightCount != 0 ? highlightBuffer.index : 0;
-        std::memcpy(device->mappedPointer(frameBuffer), &fw, sizeof fw);
+        fw.highlights = fw.highlightCount != 0 ? slot->highlights.index : 0;
+        std::memcpy(device->mappedPointer(slot->words), &fw, sizeof fw);
+    }
+
+    /// The next set of per-frame buffers, once the GPU has finished the frame that last used it.
+    /// With two sets that is the frame before last, so the CPU runs at most one frame ahead of the
+    /// GPU here; the swapchain's acquire paces presenting the same way.
+    void nextSlot() {
+        slot = &slots[slotCount++ % kFramesInFlight];
+        if (slot->lastUse != 0 && device->completedValue(rhi::QueueType::Graphics) < slot->lastUse)
+            (void)device->wait(rhi::QueueType::Graphics, slot->lastUse);
+    }
+
+    /// A recorded command list submitted: everything it read is stamped with its value.
+    rhi::TimelineValue submitRecorded() {
+        const rhi::TimelineValue v = device->submit(rhi::QueueType::Graphics, open);
+        open = {};
+        slot->lastUse = v;
+        resources->stamp(v);
+        return v;
     }
 
     void submit(const SceneFrame& frame) {
@@ -551,6 +603,7 @@ struct LibrhiRenderer::Impl {
         pass.colors[0] = {.texture = colour, .clear = true};
         std::copy(std::begin(frame.background), std::end(frame.background), pass.colors[0].clearColor);
         stats = {};
+        nextSlot();
         writeFrameWords(frame);
 
         open->beginRendering(pass);
@@ -590,6 +643,7 @@ struct LibrhiRenderer::Impl {
         w = std::min(w, width - x);
         h = std::min(h, height - y);
 
+        nextSlot();
         writeFrameWords(frame);
         open = device->beginCommandList(rhi::QueueType::Graphics);
         if (!open) {
@@ -614,8 +668,7 @@ struct LibrhiRenderer::Impl {
         open->transition(rhi::Transition{.texture = ids, .layout = rhi::Layout::CopySrc});
         const std::uint32_t pitch = alignedPitch(w);
         open->copyTextureToBuffer(idReadback, 0, pitch, ids, rhi::TextureRegion{.x = x, .y = y, .width = w, .height = h});
-        const rhi::TimelineValue v = device->submit(rhi::QueueType::Graphics, open);
-        open = {};
+        const rhi::TimelineValue v = submitRecorded();
         if (auto r = device->wait(rhi::QueueType::Graphics, v); !r) {
             CAD_WARN(cad::log::Category::Render) << "pick: reading the ids back failed: " << std::string_view(r.error().message);
             return;
@@ -669,16 +722,16 @@ struct LibrhiRenderer::Impl {
         if (!frameOpen) return;
         frameOpen = false;
         const bool shown = presentsScene() && recordPresent();
-        lastFrame = device->submit(rhi::QueueType::Graphics, open);
-        open = {};
+        lastFrame = submitRecorded();
         if (shown) {
             if (auto r = swapchain->present(); !r) {
                 CAD_WARN(cad::log::Category::Render) << "librhi: present failed: " << std::string_view(r.error().message);
             }
         }
-        // Phase 1 waits for every frame, which keeps resource lifetime trivially safe. Frames in
-        // flight (and destruction deferred until the GPU is done) come with presenting, in phase 4.
-        (void)device->wait(rhi::QueueType::Graphics, lastFrame);
+        // Not waited for: the next frame is recorded while this one draws. What the CPU writes per
+        // frame is in two sets (nextSlot), buffers rewritten in place wait for the GPU (keyed), and
+        // destroys are deferred by librhi. A readback (capture, pick) waits for its own submission,
+        // which the queue orders after every frame before it.
     }
 };
 
@@ -913,7 +966,7 @@ bool librhiAvailable(std::string* why) {
         // librhi was not used, and it said "background only" for two phases after that stopped
         // being true.
         *why = "incomplete: it draws, picks and presents the scene, but cannot draw the interface yet "
-               "and waits for every frame (ADR 0012, librhi phase 4 in progress); set "
+               "(ADR 0012, librhi phases 1-4 of 6 done); set "
                "CAD_LIBRHI_INCOMPLETE=1 to try it";
     return false;
 }

@@ -345,8 +345,16 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    (`vcad --demo` with `CAD_RENDERER=librhi CAD_LIBRHI_INCOMPLETE=1`). **Not checked by any test**:
    no test has a window. **Found alongside:** the shells copied shaders only when bgfx's changed, so
    librhi's never reached them; `cad_librhi_shaders` now publishes CAD_SHADER_OUTPUTS like the
-   others. **Still to do:** frames in flight -- every frame is still waited for, which keeps buffer
-   reuse and destruction trivially safe -- and a window resized live, untried.
+   others. **Then frames in flight**: a frame is no longer waited for. What the CPU writes every frame
+   (the frame's constants, the highlight table) is in two sets used in turn, a set waited for only
+   while the GPU is still on the frame before last; a keyed buffer (instances, a dragged sketch) is
+   rewritten in place only when the last submission that read it has completed, and otherwise
+   replaced; destroys were already safe, librhi deferring them past the work submitted before.
+   "librhi frames in flight" draws 120 frames rewriting both every frame without a wait, and must
+   end byte for byte as a fresh renderer draws the last state, with no validation errors. Writing
+   the stale buffer instead of replacing it fails it (red-checked), which also shows frames really
+   were in flight. **Not checked:** a torn intermediate frame (reading one back waits, which removes
+   frames in flight), and a window resized live.
 5. The interface pass, in the instanced form librhi can take, held to libgui's reference.
 6. Above bgfx in the registry.
 
