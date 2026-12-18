@@ -11,7 +11,16 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
+
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
+#include <unistd.h>
+#endif
 
 using namespace cad;
 
@@ -31,45 +40,60 @@ void setEnv(const char* k, const char* v) {
 #endif
 }
 
-/// $CAD_LIBRHI_INCOMPLETE for one scope, restored after.
-struct Incomplete {
-    explicit Incomplete(const char* v) {
-        if (const char* old = std::getenv("CAD_LIBRHI_INCOMPLETE")) was = old, had = true;
-        setEnv("CAD_LIBRHI_INCOMPLETE", v);
+/// $CAD_RENDERER unset for one scope, and restored after: these tests are about what is chosen when
+/// nothing is asked for, which a developer's own setting would decide instead.
+struct NoPreference {
+    NoPreference() {
+        if (const char* old = std::getenv("CAD_RENDERER")) was = old, had = true;
+        setEnv("CAD_RENDERER", nullptr);
     }
-    ~Incomplete() { setEnv("CAD_LIBRHI_INCOMPLETE", had ? was.c_str() : nullptr); }
+    ~NoPreference() { setEnv("CAD_RENDERER", had ? was.c_str() : nullptr); }
     std::string was;
     bool had = false;
 };
 
 }  // namespace
 
-TEST_CASE("librhi is not offered while it draws less than bgfx", "[render][librhi]") {
+TEST_CASE("librhi is tried first, and a machine where it crashed gets bgfx", "[render][librhi][gpu]") {
     if (!built()) SKIP("this build has no librhi renderer (CAD_RENDERER_LIBRHI, or no slangc)");
-    Incomplete off(nullptr);
+    NoPreference none;
 
-    // Not in the automatic choice: bgfx outranks it, and it says why it would be skipped anyway.
+    // First in the table, and offered unconditionally (ADR 0012, phase 6).
     const auto all = render::renderers();
-    const auto librhi = std::find_if(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "librhi"; });
+    REQUIRE(all.size() >= 2);
+    CHECK(std::string(all[0].id) == "librhi");
+    CHECK(all[0].available == nullptr);
     const auto bgfx = std::find_if(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "bgfx"; });
     REQUIRE(bgfx != all.end());
-    CHECK(librhi->priority < bgfx->priority);
-    std::string why;
-    CHECK_FALSE(librhi->available(&why));
-    // It says why, and how to opt in: phase 6, not completeness, is what holds it back now.
-    CHECK(why.find("CAD_LIBRHI_INCOMPLETE") != std::string::npos);
+    CHECK(all[0].priority > bgfx->priority);
 
-    // Asked for by name, it is that refusal -- not bgfx in its place.
-    render::RendererConfig config;
-    config.viewport = {64, 48, 1.0f};
-    auto r = render::createRenderer(config, "librhi");
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().detail.find("CAD_LIBRHI_INCOMPLETE") != std::string::npos);
+    // Nothing asked for: librhi, where it can start.
+    {
+        app::Controller c;
+        if (auto r = c.attachRenderer(64, 48); !r) SKIP("no renderer starts here: " << r.error().message);
+        if (c.renderer()->info().id != "librhi")
+            SKIP("librhi cannot start here, so this machine is the fallback case: " << c.rendererAttempts().front().reason);
+        CHECK(c.rendererAttempts().size() == 1);   // first try
+    }
+
+    // The same machine after librhi took a launch down while starting: the next one gets bgfx,
+    // with librhi's reason in the attempts -- the swap this whole ADR exists for, on the real table.
+    const auto marker = std::filesystem::temp_directory_path() /
+                        ("vcad_librhi_crashed_" + std::to_string(static_cast<long>(::getpid())));
+    { std::ofstream(marker) << "crashed librhi\n"; }
+    app::Controller c;
+    c.setStartupMarker(marker);
+    auto r = c.attachRenderer(64, 48);
+    std::filesystem::remove(marker);
+    REQUIRE(r.ok());
+    CHECK(c.renderer()->info().id == "bgfx");
+    REQUIRE(c.rendererAttempts().size() == 2);
+    CHECK((c.rendererAttempts()[0].id == "librhi" && !c.rendererAttempts()[0].ok));
+    CHECK(c.rendererAttempts()[0].reason.find("crashed") != std::string::npos);
 }
 
 TEST_CASE("librhi, asked for, comes up and draws the part", "[render][librhi][gpu]") {
     if (!built()) SKIP("this build has no librhi renderer (CAD_RENDERER_LIBRHI, or no slangc)");
-    Incomplete on("1");
 
     app::Controller c;
     c.setPreferredRenderer("librhi");
@@ -191,7 +215,6 @@ TEST_CASE("librhi frames in flight: data rewritten every frame ends as the last 
     // validation layer silent, and the path free of crashes and hangs -- not the absence of a race
     // in a frame nobody captured. That rests on nextSlot and keyed() in LibrhiRenderer.cpp.
     if (!built()) SKIP("this build has no librhi renderer (CAD_RENDERER_LIBRHI, or no slangc)");
-    Incomplete on("1");
     auto renderer = librhiOffscreen();
     if (!renderer) SKIP("librhi cannot start here");
 

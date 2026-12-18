@@ -379,7 +379,15 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    validation errors. Turning the dash test off fails exactly the dashed scene (red-checked). The
    libgui shell runs on it, checked on screen. **Not built:** a torn-off window (a second
    swapchain; the shell docks in-app only today), said once in the log when asked for.
-6. Above bgfx in the registry.
+6. ✅ Above bgfx in the registry, offered unconditionally; `CAD_LIBRHI_INCOMPLETE` is gone. bgfx is
+   what a machine gets where librhi cannot start, and what `CAD_RENDERER=bgfx` asks for. "librhi is
+   tried first, and a machine where it crashed gets bgfx" checks that on the real table (red-checked
+   by ranking it back below). Every GPU test that names no renderer now runs on librhi, and the
+   first run found one difference: librhi's open-frame refusal was worded differently from bgfx's,
+   which the frame-order test pins. Both shells were looked at on screen with nothing asked for:
+   librhi, presenting directly. `ui_conformance` now names bgfx, or it would have tested librhi
+   twice. **Still open:** the iPad keeps bgfx (librhi is not built for iOS), D3D12 has no DXIL (it
+   falls back to bgfx), Vulkan has run only in CI's lavapipe job, and a torn-off window is not built.
 
 ## Open questions
 

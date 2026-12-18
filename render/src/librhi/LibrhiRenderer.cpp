@@ -987,7 +987,7 @@ public:
     kernel::Result<std::vector<std::uint8_t>> capture(const UiFrame& frame, std::uint32_t width,
                                                       std::uint32_t height) override {
         if (r_.frameOpen)
-            return Error{ErrorCode::InvalidInput, "A frame is open: present it before reading the interface back.",
+            return Error{ErrorCode::InvalidInput, "A readback cannot run inside an open frame: present it before reading the interface back.",
                          "IUiPass::capture between IFrameSink::submit and present"};
         if (width == 0 || height == 0) return Error{ErrorCode::InvalidInput, "Nothing to capture: a zero size."};
         if (width != captureWidth_ || height != captureHeight_) {
@@ -1285,7 +1285,7 @@ kernel::Result<std::vector<std::uint8_t>> LibrhiRenderer::captureFrame() {
     Impl& m = *impl_;
     if (!m.device || !m.colour.valid()) return Error{ErrorCode::Unsupported, "The renderer is not running."};
     if (m.frameOpen)
-        return Error{ErrorCode::InvalidInput, "A frame is open: present it before reading it back.",
+        return Error{ErrorCode::InvalidInput, "A readback cannot run inside an open frame: present it before reading it back.",
                      "captureFrame between IFrameSink::submit and present"};
     const std::uint32_t pitch = alignedPitch(m.width);
     rhi::CommandList cl = m.device->beginCommandList(rhi::QueueType::Graphics);
@@ -1310,19 +1310,6 @@ kernel::Result<std::unique_ptr<IUiPass>> LibrhiRenderer::createUiPass(std::span<
     auto pass = std::make_unique<LibrhiUiPass>(*impl_);
     if (auto r = pass->initialise(); !r) return r.error();
     return std::unique_ptr<IUiPass>(std::move(pass));
-}
-
-bool librhiAvailable(std::string* why) {
-    if (const char* v = std::getenv("CAD_LIBRHI_INCOMPLETE"); v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0)
-        return true;
-    if (why != nullptr)
-        // Keep in step with ADR 0012's phase list: this is the line a user reads when they ask why
-        // librhi was not used, and it said "background only" for two phases after that stopped
-        // being true.
-        *why = "not offered yet: it draws, picks, presents and draws the interface, and is moved above "
-               "bgfx only in phase 6 of ADR 0012; set "
-               "CAD_LIBRHI_INCOMPLETE=1 to try it";
-    return false;
 }
 
 }  // namespace cad::render

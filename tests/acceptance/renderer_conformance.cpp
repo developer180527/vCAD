@@ -93,27 +93,6 @@ void checkGolden(const imgdiff::Image& img, const std::string& name, const std::
     }
 }
 
-/// $CAD_LIBRHI_INCOMPLETE=1 for one test, and whatever was there before restored after it -- not
-/// unset. Unsetting it ended the opt-in of a caller who had set it for the whole run (the Vulkan CI
-/// job runs every librhi test in one process), so a later test skipped or passed by test order.
-struct LibrhiOptIn {
-    LibrhiOptIn() {
-        if (const char* v = std::getenv("CAD_LIBRHI_INCOMPLETE")) was = v, had = true;
-        set("1");
-    }
-    ~LibrhiOptIn() { set(had ? was.c_str() : nullptr); }
-    static void set(const char* v) {
-#if defined(_WIN32)
-        _putenv_s("CAD_LIBRHI_INCOMPLETE", v ? v : "");
-#else
-        if (v) setenv("CAD_LIBRHI_INCOMPLETE", v, 1);
-        else unsetenv("CAD_LIBRHI_INCOMPLETE");
-#endif
-    }
-    std::string was;
-    bool had = false;
-};
-
 /// Brings up `id` offscreen with one box in view, or SKIPs saying why. Background is kBg.
 cad::document::ObjectId setUp(Controller& app, const std::string& id) {
     render::setShaderDirectory(CAD_SHADER_DIR);
@@ -287,34 +266,6 @@ TEST_CASE("renderers agree with each other", "[render][gpu][conformance]") {
     }
 }
 
-/// The librhi renderer while it is being built (ADR 0012, "The librhi renderer, in phases"). It is
-/// not offered yet, so the suite above skips it; this holds it to the same goldens with
-/// $CAD_LIBRHI_INCOMPLETE set, from phase 2 -- the scene -- on. Picking is phase 3. When librhi is
-/// offered (phase 6) the suite above covers it and this goes.
-TEST_CASE("librhi, while it is built, draws the goldens", "[render][gpu][conformance][librhi]") {
-    const auto all = render::renderers();
-    if (std::none_of(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "librhi"; }))
-        SKIP("this build has no librhi renderer");
-    const LibrhiOptIn optIn;
-    Controller app;
-    const auto box = setUp(app, "librhi");
-    const auto plain = capture(app);
-    checkGolden(plain, "box", "librhi");
-    app.select(box, false);
-    checkGolden(capture(app), "box-selected", "librhi");
-    // The centre is the part, a corner is nothing.
-    app.clearSelection();
-    const auto centre = app.pickAt(kW / 2, kH / 2);
-    REQUIRE(centre.hit);
-    CHECK(centre.object == box);
-    CHECK_FALSE(app.pickAt(1, 1).hit);
-    // The sketch, its preview and a section: blended, on-top and section batches, overlay edges.
-    // Last: it deletes the box for the section's cylinder.
-    for (const auto& [name, img] : sketchScenes(app, box)) checkGolden(img, name, "librhi");
-    // Every draw above was accepted by librhi's validation.
-    CHECK(app.renderer()->info().validationErrors == 0);
-}
-
 /// What librhi picks, against what bgfx picks, over the same scene: points across the whole frame,
 /// and finger-sized apertures, including on the part's outline where faces and edges meet. Both run
 /// here, in one process, so this compares under ctest too.
@@ -322,7 +273,6 @@ TEST_CASE("librhi picks what bgfx picks", "[render][gpu][librhi]") {
     const auto all = render::renderers();
     if (std::none_of(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "librhi"; }))
         SKIP("this build has no librhi renderer");
-    const LibrhiOptIn optIn;
     struct Picks {
         std::vector<std::pair<bool, std::uint32_t>> points;          // hit, slot
         std::vector<std::vector<std::uint32_t>> apertures;           // slots, best first

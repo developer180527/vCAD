@@ -48,12 +48,13 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 1. **Check step 5 on the iPad.** Shells now hand over a view and the bgfx backend makes the
    `CAMetalLayer` (`render/src/MetalSurfaceIOS.mm` takes the `UIView`'s own). The bridge's
    interface did not change, but it has not been built since step 2.
-2. **The librhi renderer, phase 4 of 6** (ADR 0012, "The librhi renderer, in phases"): presenting
-   to a window through librhi_present on the CAMetalLayer, frames in flight, and the scene in a
-   texture for shell_libgui. Offscreen it already matches bgfx exactly, pictures and picks.
-   Build trees need `-DFETCHCONTENT_SOURCE_DIR_LIBRHI=~/Developer/librhi
+2. **librhi is vCAD's renderer** (ADR 0012 done, all six librhi phases): first in the registry,
+   bgfx the fallback. Open: the iPad (librhi not built for iOS; the bridge should also call
+   `Controller::setStartupMarker`), DXIL for D3D12, the first lavapipe CI run (needs librhi's
+   pinned commit pushed), a torn-off window. Build trees need
+   `-DFETCHCONTENT_SOURCE_DIR_LIBRHI=~/Developer/librhi
    -DCAD_SLANGC=~/Developer/tools/slang-2026.19/bin/slangc` (both are set in build/ and
-   build-libgui/). The iPad bridge should also call `Controller::setStartupMarker`.
+   build-libgui/).
 
 ## Known gaps
 

@@ -115,15 +115,16 @@ if(CAD_HAVE_IMGDIFF)
                                                          CAD_ARTIFACT_DIR="${CMAKE_BINARY_DIR}/imgdiff-out/ui")
   cad_set_warnings(vcad_ui_conformance)
   add_dependencies(vcad_ui_conformance cad_shaders cad_ui_shaders)
+  # Each renderer's interface pass, asked for BY NAME: the default is whichever ranks first, and a
+  # test of "the default" would test librhi twice and bgfx never. On a machine where the one asked
+  # for cannot start, the program says SKIP (77).
   add_test(NAME ui_conformance COMMAND vcad_ui_conformance)
-  set_tests_properties(ui_conformance PROPERTIES SKIP_RETURN_CODE 77 LABELS "gpu;conformance")
-  # The same gallery through librhi's interface pass (ADR 0012, librhi phase 5), asked for by name.
-  # librhi is opt-in until phase 6 puts it above bgfx, so the test opts in; on a machine where it
-  # cannot start, asking for it fails and the program says SKIP (77).
+  set_tests_properties(ui_conformance PROPERTIES SKIP_RETURN_CODE 77 LABELS "gpu;conformance"
+                       ENVIRONMENT "CAD_RENDERER=bgfx")
   if(TARGET cad_librhi_shaders)
     add_test(NAME ui_conformance_librhi COMMAND vcad_ui_conformance)
     set_tests_properties(ui_conformance_librhi PROPERTIES SKIP_RETURN_CODE 77 LABELS "gpu;conformance;librhi"
-                         ENVIRONMENT "CAD_RENDERER=librhi;CAD_LIBRHI_INCOMPLETE=1")
+                         ENVIRONMENT "CAD_RENDERER=librhi")
     add_dependencies(vcad_ui_conformance cad_librhi_shaders)
   endif()
 endif()

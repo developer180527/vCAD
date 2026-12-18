@@ -165,7 +165,7 @@ jobs:
             qt_arch: win64_msvc2022_arm64
             expect_shell: true
           - name: macOS arm64
-            os: macos-14
+            os: macos-15
             preset: RelWithDebInfo
             triplet: arm64-osx
             qt_via: aqt
@@ -639,9 +639,7 @@ jobs:
       - name: librhi draws on Vulkan
         # The librhi tests, and the golden test that holds it to the same pictures as Metal. Not the
         # two that also need bgfx ("picks what bgfx picks", "renderers agree"): bgfx has no GPU on
-        # a headless runner. CAD_LIBRHI_INCOMPLETE opts in, as everywhere until ADR 0012 phase 6.
-        env:
-          CAD_LIBRHI_INCOMPLETE: '1'
+        # a headless runner. librhi is the first renderer, so nothing has to ask for it.
         run: |
           set -o pipefail
           ./build/tests/cad_tests '[librhi]~"librhi picks what bgfx picks"' 2>&1 | tee librhi.log

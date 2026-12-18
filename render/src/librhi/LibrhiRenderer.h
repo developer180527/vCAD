@@ -12,8 +12,7 @@
 //   2. the scene: shaded faces and edges in Slang, held to the conformance goldens
 //   3. picking         4. presenting to a window, with frames in flight
 //   5. the interface pass, from libgui's instanced form (render/shaders/librhi/ui.slang)
-// Until phase 2 passes the conformance suite it reports itself unavailable (librhiAvailable), so no
-// one is given a renderer that draws only the background.
+//   6. above bgfx in the registry: the renderer vCAD uses wherever it is built and can start
 
 #include "cad/kernel/Result.h"
 #include "cad/render/Renderer.h"
@@ -49,8 +48,5 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// Whether the librhi renderer may be offered. False, with the reason, while it is incomplete --
-/// unless $CAD_LIBRHI_INCOMPLETE is set, which is how its own tests and its developer bring it up.
-bool librhiAvailable(std::string* why);
 
 }  // namespace cad::render

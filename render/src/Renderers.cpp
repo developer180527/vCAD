@@ -41,14 +41,15 @@ kernel::Result<std::unique_ptr<IRenderer>> createLibrhi(const RendererConfig& co
 }
 #endif
 
-// Highest priority first. librhi goes ABOVE bgfx once it passes everything bgfx does; until then it
-// is below it, and reports itself unavailable besides (librhiAvailable), so nobody is handed a
-// renderer that draws less than the one they would otherwise get.
+// Highest priority first. librhi first wherever it is built (ADR 0012, phase 6): it draws the same
+// pictures as bgfx to the byte, picks the same elements, presents and draws the interface. bgfx is
+// what a machine gets where librhi cannot start -- no Metal 4 or Vulkan 1.3 device, no shaders for
+// its API, or a crash at the last start-up (StartupMarker) -- and what CAD_RENDERER=bgfx asks for.
 constexpr std::array kRenderers{
-    RendererFactory{"bgfx", "bgfx", 10, nullptr, createBgfx},
 #if defined(CAD_HAVE_LIBRHI)
-    RendererFactory{"librhi", "librhi", 5, librhiAvailable, createLibrhi},
+    RendererFactory{"librhi", "librhi", 20, nullptr, createLibrhi},
 #endif
+    RendererFactory{"bgfx", "bgfx", 10, nullptr, createBgfx},
 };
 
 }  // namespace
