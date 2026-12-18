@@ -21,7 +21,7 @@
 // Not compiled with ARC, matching the rest of the project: ownership is explicit below, and the
 // retain/release pairs here are the ones the Qt path already has.
 
-#include "cad/render/MetalSurface.h"
+#include "MetalSurface.h"
 
 #if defined(__APPLE__)
 

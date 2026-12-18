@@ -38,7 +38,6 @@ int main() {
     render::BgfxConfig config;
     config.viewport.width = 800;
     config.viewport.height = 600;
-    config.offscreen = true;
 
     render::BgfxBackend backend;
     if (auto r = backend.initialise(config); !r) {

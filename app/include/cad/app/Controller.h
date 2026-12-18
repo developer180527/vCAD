@@ -519,15 +519,13 @@ public:
     /// framebuffer readback per frame, which is why renderFrame() is honest about its cost and
     /// why this is not yet a claim about interactive performance on large assemblies.
     ///
-    /// "Offscreen" does NOT mean "no window" — bgfx still needs a Metal device, and on macOS
-    /// render/src/MetalSurface.mm creates a standalone CAMetalLayer for exactly this case.
     /// `nativeView` is the shell's own native view handle — on macOS the NSView behind
     /// QWidget::winId(). Pass it and the renderer draws STRAIGHT TO THE SCREEN with no readback,
     /// which is the difference between 27 fps and the display's refresh rate. Pass null and it
     /// falls back to the offscreen path, which runs everywhere and composites with Qt overlays.
     ///
-    /// The shell hands over a view, not a surface: turning one into the other is platform work,
-    /// and doing it here keeps Metal out of shell_qt. The same call will take an HWND or an
+    /// The shell hands over a view, not a surface: turning one into the other is the renderer's
+    /// work (ADR 0012), which keeps Metal out of the shells and out of this class. The same call will take an HWND or an
     /// X11 Window when those land.
     kernel::Result<void> attachRenderer(std::uint32_t width, std::uint32_t height,
                                         void* nativeView = nullptr, double scale = 1.0);
@@ -1313,20 +1311,10 @@ private:
     RenderTiming timing_;
     bool presenting_ = false;
 
-    /// Drops our reference to the presentation surface and forgets it. Null-safe, and a no-op
-    /// where the surface belongs to the shell.
-    void releaseSurface() noexcept;
     kernel::Result<void> attachRendererTo(std::uint32_t width, std::uint32_t height, void* nativeView,
                                           double scale, bool composited, std::uint32_t surfaceWidth,
                                           std::uint32_t surfaceHeight);
 
-    /// The platform surface the renderer presents into.
-    ///
-    /// OWNED only on Apple, where attachRenderer creates the CAMetalLayer. Elsewhere it is the
-    /// shell's own window handle, which is not ours to destroy — hence releaseSurface() rather
-    /// than a destroy call at each site.
-    void* surface_ = nullptr;
-    double viewportScale_ = 1.0;   ///< device pixel ratio, kept for layer resizes
     /// The scene renders to a texture and the native surface is the whole window (see
     /// attachCompositedRenderer). setViewportSize must then leave the window's layer alone.
     bool composited_ = false;

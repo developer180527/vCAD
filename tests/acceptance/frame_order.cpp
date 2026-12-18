@@ -17,7 +17,6 @@ namespace {
 
 std::unique_ptr<render::IRenderer> offscreen(std::uint32_t w, std::uint32_t h) {
     render::RendererConfig config;
-    config.offscreen = true;
     config.viewport = {w, h, 1.0f};
 #if defined(CAD_SHADER_DIR)
     config.shaderDirectory = CAD_SHADER_DIR;

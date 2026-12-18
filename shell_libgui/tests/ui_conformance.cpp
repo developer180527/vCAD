@@ -65,7 +65,6 @@ int main(int argc, char** argv) {
     render::setShaderDirectory(CAD_SHADER_DIR);
 #endif
     render::RendererConfig config;
-    config.offscreen = true;
     config.viewport = {64, 64, 1.0f};
     std::vector<render::RendererAttempt> attempts;
     auto renderer = render::createRenderer(config, {}, &attempts);

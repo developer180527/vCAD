@@ -36,7 +36,6 @@ int main(int argc, char** argv) {
     render::BgfxConfig config;
     config.viewport.width = 512;
     config.viewport.height = 384;
-    config.offscreen = true;
     if (noop) config.api = "noop";
 
     // NO WINDOW, deliberately, and this is load-bearing.

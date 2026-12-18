@@ -22,7 +22,7 @@
 //
 // Not compiled with ARC, matching the rest of the project: ownership is explicit below.
 
-#include "cad/render/MetalSurface.h"
+#include "MetalSurface.h"
 
 #if defined(__APPLE__)
 

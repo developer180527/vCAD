@@ -12,7 +12,6 @@
 #include "cad/io/Format.h"
 #include "cad/kernel/Primitives.h"
 
-#include "cad/render/MetalSurface.h"
 
 #include "cad/io/DocumentStore.h"
 #include "cad/sketch/Sketch.h"
@@ -41,22 +40,8 @@ Controller::Controller() {
 }
 
 Controller::~Controller() {
-    // Order matters. bgfx presents into the surface, so the backend has to be down before the
-    // surface goes; releasing first leaves the render thread holding a dangling layer for as long
-    // as it takes to notice. Relying on member destruction order would work today and break the
-    // day someone reorders the declarations.
+    // The renderer owns its surface (ADR 0012 step 5) and releases it after its own shutdown.
     gpu_.reset();
-    releaseSurface();
-}
-
-void Controller::releaseSurface() noexcept {
-#if defined(__APPLE__)
-    // Balances the alloc/init in createMetalLayerForView. NOT a teardown of the layer: the NSView
-    // retains it too via setLayer:, so this drops our reference and leaves the view's intact.
-    render::destroyMetalLayer(surface_);
-#endif
-    surface_ = nullptr;
-    composited_ = false;
 }
 
 void Controller::onDocumentChanged(std::function<void()> fn) { documentChanged_ = std::move(fn); }

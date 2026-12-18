@@ -63,7 +63,6 @@ int main(int argc, char** argv) {
     render::BgfxConfig config;
     config.viewport.width = 1280;
     config.viewport.height = 800;
-    config.offscreen = true;
 
     render::BgfxBackend backend;
     if (auto r = backend.initialise(config); !r) {

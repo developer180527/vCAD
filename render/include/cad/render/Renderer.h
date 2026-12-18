@@ -19,12 +19,21 @@
 
 namespace cad::render {
 
+/// What the SHELL has to draw into: its own view, never a layer or a swap chain (ADR 0012).
+/// Turning a view into what a graphics API presents to -- a CAMetalLayer for bgfx, a surface
+/// descriptor for WebGPU -- is each renderer's work, and the renderer owns whatever it makes.
+struct NativeSurface {
+    void* view = nullptr;       ///< NSView / UIView / HWND / X11 Window. Null: offscreen.
+    void* display = nullptr;    ///< X11 Display; null elsewhere
+    std::uint32_t width = 0;    ///< pixels
+    std::uint32_t height = 0;
+    double scale = 1.0;         ///< pixels per point
+};
+
 struct RendererConfig {
-    /// What to present to, or null for offscreen. TODAY this is what bgfx takes -- a CAMetalLayer
-    /// on Apple, an HWND or X11 Window elsewhere -- and `app::Controller` makes the layer. ADR 0012
-    /// step 5 turns it into the shell's view and moves that work into each renderer.
-    void* nativeWindow = nullptr;
-    void* nativeDisplay = nullptr;      ///< X11 only
+    /// Where to present. A null view renders offscreen: into a framebuffer, with readback, and no
+    /// window (on macOS the renderer still makes itself a layer to get a device).
+    NativeSurface surface;
 
     /// The scene's own target, in pixels.
     Viewport viewport;
@@ -33,17 +42,13 @@ struct RendererConfig {
     /// and draws nothing). Empty lets it choose, which is what a shell wants.
     std::string api;
 
-    /// Render into a framebuffer instead of a swap chain, and enable readback. Offscreen has no
-    /// window to present to; on macOS the renderer still makes itself a layer to get a device.
-    bool offscreen = false;
-
-    /// Present to `nativeWindow` AND render the scene into a texture, for a shell that draws the
-    /// viewport as one widget among others (shell_libgui). The swap chain is the whole window and
-    /// sized by IRenderer::resizeSurface; `viewport` is the scene's own target, sized to the widget.
+    /// Present to `surface` AND render the scene into a texture, for a shell that draws the
+    /// viewport as one widget among others (shell_libgui). The surface is the whole window, sized
+    /// by IRenderer::resizeSurface; `viewport` is the scene's own target, sized to the widget.
+    /// Otherwise the surface IS the viewport, and follows IFrameSink::resize.
     bool sceneToTexture = false;
-    /// The swap chain's size in pixels when `sceneToTexture` is set. Ignored otherwise.
-    std::uint32_t surfaceWidth = 0;
-    std::uint32_t surfaceHeight = 0;
+
+    [[nodiscard]] bool offscreen() const noexcept { return surface.view == nullptr; }
 
     /// Where this renderer's compiled shaders are. Empty: the process default, setShaderDirectory.
     std::string shaderDirectory;
@@ -78,7 +83,9 @@ public:
     /// Changes when the viewport resizes, so read it every frame.
     [[nodiscard]] virtual TextureId sceneTexture() const = 0;
 
-    /// Resizes the swap chain in sceneToTexture mode, where the window and the scene differ in size.
+    /// Resizes the surface -- the native layer and the swap chain, in that order -- in sceneToTexture
+    /// mode, where the window and the scene differ in size. In pixels. Otherwise a no-op: the
+    /// surface follows the viewport.
     virtual void resizeSurface(std::uint32_t width, std::uint32_t height) = 0;
 
     /// Reads the scene's colour buffer back as tightly packed RGBA8. The golden-image hook.

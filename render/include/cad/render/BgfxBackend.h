@@ -4,7 +4,8 @@
 //
 // Three init modes:
 //
-//   * Windowed — a native window handle from the shell (Qt, GLFW, a CAMetalLayer on iPad).
+//   * Windowed — the shell's view (NativeSurface). On Apple the backend makes the CAMetalLayer
+//     bgfx needs from it and owns it (render/src/MetalSurface.h); elsewhere bgfx takes the handle.
 //   * Offscreen — renders into a framebuffer and reads it back, for picking and golden images.
 //   * Noop — bgfx validates every call and draws nothing. The CI path.
 //
@@ -73,8 +74,8 @@ public:
     /// mode). Valid until the viewport is resized: re-read it every frame.
     [[nodiscard]] TextureId sceneTexture() const override;
 
-    /// Resizes the swap chain in `sceneToTexture` mode, where the window and the scene differ in
-    /// size. The caller resizes the CAMetalLayer first (MetalSurface.h).
+    /// Resizes the layer, then the swap chain, in `sceneToTexture` mode, where the window and the
+    /// scene differ in size.
     void resizeSurface(std::uint32_t width, std::uint32_t height) override;
 
     kernel::Result<std::unique_ptr<IUiPass>> createUiPass(std::span<const UiAttribute> layout,

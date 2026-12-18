@@ -14,7 +14,6 @@
 #include "cad/io/Format.h"
 #include "cad/kernel/Primitives.h"
 
-#include "cad/render/MetalSurface.h"
 
 #include "cad/io/DocumentStore.h"
 #include "cad/sketch/Sketch.h"

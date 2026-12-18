@@ -13,8 +13,8 @@ has since landed (e.g. `SceneBuilder::setSketchOverlay` exists, while the Qt she
      with native dialogs, an Inventor-matched theme. Host is SDL3 (vcpkg feature `shell-libgui`).
   2. bgfx → **librhi**, the user's own RHI (`~/Developer/librhi`: Metal 4, Vulkan 1.3, D3D12), with
      renderers **swappable** so a machine that cannot run librhi falls back to bgfx or WebGPU. The
-     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–4 and 6
-     are done**; step 5 (`NativeSurface`) is next.
+     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–6
+     are done**; steps 7–8 are next.
 - **libgui is pinned** in `cmake/CadLibgui.cmake` (now `017ac12`, render contract 5). The pin is a
   plain variable: edit the line to move it. `-DLIBGUI_PIN_OVERRIDE=<commit>` builds another on
   purpose. The shell refuses to start if libgui's contract is not the one `render/shaders/ui/fs_ui.sc`
@@ -45,10 +45,10 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 
 ## Next
 
-1. **ADR 0012 step 5** — `NativeSurface`: shells hand over a view and each renderer makes its own
-   surface (the `CAMetalLayer` moves out of `Controller`). Touches the iPad bridge.
-2. Steps 7–8: `NativeSurface`, the pixel conformance suite over every renderer,
-   the guards, the fallback chain with a start-up crash marker.
+1. **Check step 5 on the iPad.** Shells now hand over a view and the bgfx backend makes the
+   `CAMetalLayer` (`render/src/MetalSurfaceIOS.mm` takes the `UIView`'s own). The bridge's
+   interface did not change, but it has not been built since step 2.
+2. ADR 0012 steps 7–8: the guards, the fallback chain with a start-up crash marker.
 3. Then the librhi backend.
 
 ## Known gaps

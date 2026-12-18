@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
-/// macOS-only: a CAMetalLayer with no window, for headless rendering.
+/// Apple only, and private to the bgfx renderer (ADR 0012 step 5): shells hand over a view, and
+/// the layer bgfx needs is made here. Two implementations, MetalSurface.mm (AppKit) and
+/// MetalSurfaceIOS.mm (UIKit).
 ///
 /// bgfx's Metal backend refuses to initialise without a layer even when nothing is presented to
 /// the screen, so offscreen mode has to supply one. See render/src/MetalSurface.mm for the exact
@@ -16,7 +18,8 @@ namespace cad::render {
 /// to destroyMetalLayer.
 [[nodiscard]] void* createOffscreenMetalLayer(std::uint32_t width, std::uint32_t height);
 
-/// Attaches a fresh CAMetalLayer to an NSView and returns it, for ON-SCREEN rendering.
+/// Attaches a CAMetalLayer to an NSView (or takes a UIView's own) and returns it, for ON-SCREEN
+/// rendering. Caller owns a reference and must pass it to destroyMetalLayer.
 ///
 /// `nsView` is what Qt's winId() yields for a widget with WA_NativeWindow. The layer is what gets
 /// handed to bgfx — never the view itself, for the deadlock reason above.

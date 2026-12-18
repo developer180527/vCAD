@@ -9,7 +9,6 @@
 #include "cad/io/Format.h"
 #include "cad/kernel/Primitives.h"
 
-#include "cad/render/MetalSurface.h"
 
 #include "cad/io/DocumentStore.h"
 #include "cad/sketch/Sketch.h"
@@ -33,12 +32,6 @@ void Controller::setViewportSize(std::uint32_t width, std::uint32_t height) {
     scene_->setCamera(camera_.matrices(viewport_));
     // The backend owns the framebuffer being read back, so it has to be told too. Skipping this
     // reads back the OLD size and the shell blits a stale, wrongly-shaped image.
-#if defined(__APPLE__)
-    // Before the backend's resize: bgfx::reset builds a swap chain against the layer, and a layer
-    // still at the old drawableSize gives a surface that disagrees with the backbuffer.
-    // Not in composited mode: there the layer is the WINDOW, sized by resizeSurface.
-    if (surface_ != nullptr && !composited_) render::resizeMetalLayer(surface_, width, height, viewportScale_);
-#endif
     if (active_.frames != nullptr) active_.frames->resize(viewport_);
     notifyView();
 }
@@ -96,9 +89,6 @@ kernel::Result<void> Controller::attachCompositedRenderer(void* nativeView, std:
 
 void Controller::resizeSurface(std::uint32_t width, std::uint32_t height) {
     if (!gpu_ || !composited_ || width == 0 || height == 0) return;
-#if defined(__APPLE__)
-    if (surface_ != nullptr) render::resizeMetalLayer(surface_, width, height, viewportScale_);
-#endif
     gpu_->resizeSurface(width, height);
 }
 
@@ -113,20 +103,12 @@ kernel::Result<void> Controller::attachRendererTo(std::uint32_t width, std::uint
     // share one backend and differ by view id.
     if (gpu_) return {};
 
-    // A failed attempt must not leak into the next one. The shell's fallback retries with
-    // nativeView = nullptr expecting the offscreen path, and a surface left over from the native
-    // attempt would silently rebuild the SAME on-screen configuration — so the fallback would
-    // fail identically, or succeed on-screen while the shell believed it was blitting.
-    releaseSurface();
+    composited_ = false;
 
     const std::uint32_t w = width != 0 ? width : viewport_.width;
     const std::uint32_t h = height != 0 ? height : viewport_.height;
 
-    // Outside the platform guard: every platform needs the scale for later layer/backbuffer
-    // resizes, and keeping it Apple-only means Windows and X11 silently render at 1.0 on a
-    // high-DPI display.
-    viewportScale_ = scale;
-    // Into the VIEWPORT as well, not only kept beside it.
+    // Into the VIEWPORT, so every consumer sees the display's real scale.
     //
     // `Viewport::devicePixelRatio` existed and was never assigned, so every consumer read 1.0 on
     // every platform — a field that describes the display and always lies about it. The selection
@@ -134,45 +116,30 @@ kernel::Result<void> Controller::attachRendererTo(std::uint32_t width, std::uint
     // hair on exactly the Retina screens it was widened for.
     viewport_.devicePixelRatio = static_cast<float>(scale);
 
-#if defined(__APPLE__)
-    // Composited: the layer covers the whole window, not the viewport.
-    const std::uint32_t lw = composited ? surfaceWidth : w;
-    const std::uint32_t lh = composited ? surfaceHeight : h;
-    // A CAMetalLayer, never the view: bgfx::init parks the calling thread waiting for the render
-    // thread, and given a view the render thread must build the layer on the main thread and
-    // wait for it. Both wait forever. See render/src/MetalSurface.mm.
-    if (nativeView != nullptr) surface_ = render::createMetalLayerForView(nativeView, lw, lh, scale);
-#else
-    // Windows and X11 take the window handle directly; no intermediate surface object.
-    surface_ = nativeView;
-#endif
-
+    // The view, never a layer: what a renderer presents to is its own business (ADR 0012 step 5).
+    // Composited, the surface is the whole window; otherwise it is the viewport. A null view
+    // renders offscreen.
     render::RendererConfig config;
-    config.nativeWindow = surface_;
-    // Mutually exclusive, and bgfx enforces it: offscreen init demands a 0x0 backbuffer, so a
-    // surface handle and offscreen mode cannot both be set.
-    config.offscreen = surface_ == nullptr;
+    config.surface.view = nativeView;
+    config.surface.width = composited ? surfaceWidth : w;
+    config.surface.height = composited ? surfaceHeight : h;
+    config.surface.scale = scale;
     config.viewport.width = w;
     config.viewport.height = h;
     // The backend needs the display's scale, not only its pixel count: the selection halo is sized
     // in logical pixels and expands by this.
     config.viewport.devicePixelRatio = static_cast<float>(scale);
-    config.sceneToTexture = composited && surface_ != nullptr;
-    config.surfaceWidth = surfaceWidth;
-    config.surfaceHeight = surfaceHeight;
+    config.sceneToTexture = composited && nativeView != nullptr;
 
     // Which renderer is render's business, not ours: it tries what was asked for, or the best this
     // build has, and a renderer that would draw nothing counts as one that failed (ADR 0012).
     rendererAttempts_.clear();
     auto gpu = render::createRenderer(config, preferredRenderer_, &rendererAttempts_);
-    if (!gpu) {
-        releaseSurface();
-        return gpu.error();
-    }
+    if (!gpu) return gpu.error();
 
     gpu_ = std::move(gpu.value());
     active_ = gpu_->handle();
-    presenting_ = surface_ != nullptr;
+    presenting_ = nativeView != nullptr;
     composited_ = config.sceneToTexture;
 
     // Before any camera matrix is built. The two conventions differ by renderer, and getting it

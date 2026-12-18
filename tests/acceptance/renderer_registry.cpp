@@ -34,7 +34,6 @@ TEST_CASE("the build has a renderer, and each one can be named", "[render][regis
 
 TEST_CASE("a renderer asked for by name is that one or an error", "[render][registry]") {
     render::RendererConfig config;
-    config.offscreen = true;
     config.viewport = {64, 64, 1.0f};
 
     std::vector<render::RendererAttempt> attempts;
@@ -51,6 +50,30 @@ TEST_CASE("a renderer asked for by name is that one or an error", "[render][regi
     CHECK(attempts[0].id == "no-such-renderer");
     CHECK_FALSE(attempts[0].ok);
     CHECK_FALSE(attempts[0].reason.empty());
+}
+
+TEST_CASE("a surface is the shell's view, and no view means offscreen", "[render][registry]") {
+    // ADR 0012 step 5: the shell hands over its view and each renderer makes what it presents to.
+    // An empty config is the offscreen one, with nothing to set.
+    render::RendererConfig config;
+    CHECK(config.offscreen());
+    config.surface.view = &config;   // any non-null pointer; nothing is brought up here
+    CHECK_FALSE(config.offscreen());
+}
+
+TEST_CASE("a scene drawn into a window's texture needs the window, from every renderer",
+          "[render][registry]") {
+    render::RendererConfig config;
+    config.viewport = {64, 64, 1.0f};
+    config.sceneToTexture = true;   // and no view
+
+    for (const auto& f : render::renderers()) {
+        INFO("renderer '" << f.id << "'");
+        auto r = render::createRenderer(config, f.id);
+        // Refused, rather than coming up offscreen with a texture nobody will ever show.
+        REQUIRE_FALSE(r.ok());
+        CHECK(r.error().message == "The renderer needs a window to draw into.");
+    }
 }
 
 TEST_CASE("the controller refuses a renderer it was asked for and cannot have", "[render][registry]") {

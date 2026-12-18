@@ -2,7 +2,7 @@
 
 #include "cad/log/Log.h"
 
-#include "cad/render/MetalSurface.h"
+#include "MetalSurface.h"
 #include "BgfxDetail.h"
 #include "BgfxUiPass.h"
 
@@ -602,9 +602,24 @@ struct BgfxBackend::Impl {
     bool frameOpen = false;
     DiagnosticCallback callback;
 
-    /// A CAMetalLayer we created because offscreen mode had no window. Null when the caller
-    /// supplied its own surface, in which case releasing it is the caller's business.
+    /// The CAMetalLayer bgfx draws through, which we make: on the shell's view when presenting,
+    /// standalone when offscreen. Ours to release, after bgfx::shutdown. Null off Apple, where
+    /// bgfx takes the shell's window handle itself and nothing is made.
     void* ownedSurface = nullptr;
+
+    /// Sizes the layer before bgfx::reset rebuilds the swap chain against it: a layer still at
+    /// the old drawableSize gives a surface that disagrees with the backbuffer.
+    void resizeLayer(std::uint32_t width, std::uint32_t height) {
+#if defined(__APPLE__)
+        if (ownedSurface != nullptr && !config.offscreen()) {
+            resizeMetalLayer(ownedSurface, width, height, config.surface.scale);
+        }
+#else
+        (void)width; (void)height;
+#endif
+        config.surface.width = width;
+        config.surface.height = height;
+    }
 
     BgfxResources resources;
     /// This backend's frame sink and picker, made on first handle(). Members, not statics: they
@@ -1076,7 +1091,10 @@ public:
         impl_.config.viewport = v;
         // The BACKBUFFER, when there is one. Offscreen mode has none: it renders into textures.
         // In sceneToTexture mode the backbuffer is the WINDOW, not this viewport: resizeSurface.
-        if (!impl_.config.offscreen && !impl_.config.sceneToTexture) bgfx::reset(v.width, v.height, BGFX_RESET_NONE);
+        if (!impl_.config.offscreen() && !impl_.config.sceneToTexture) {
+            impl_.resizeLayer(v.width, v.height);
+            bgfx::reset(v.width, v.height, BGFX_RESET_NONE);
+        }
 
         if (!impl_.initialised || (was.width == v.width && was.height == v.height)) return;
 
@@ -1466,16 +1484,11 @@ kernel::Result<void> BgfxBackend::initialise(const BgfxConfig& config) {
     // A directory given for this renderer wins over the process default; $CAD_SHADER_DIR over both.
     if (!config.shaderDirectory.empty()) shaderDirectoryStorage() = config.shaderDirectory;
 
-    // A window is required for ON-SCREEN rendering only. Offscreen must NOT have one — see the
-    // platformData assignment below, where passing a window handle deadlocks Metal.
-    if (config.nativeWindow == nullptr && !config.offscreen && config.api != "noop") {
-        // Refused explicitly rather than left to bgfx, which would quietly fall back to Noop:
-        // init succeeds, nothing draws, and the failure surfaces as a blank viewport with no
-        // error anywhere. Better to say so here.
+    // Drawing a scene into a texture to show inside a window needs the window.
+    if (config.sceneToTexture && config.offscreen()) {
         return Error{ErrorCode::InvalidInput,
-                     "The renderer needs a window handle.",
-                     "nativeWindow is null and offscreen is false. Pass a native window handle, "
-                     "set offscreen=true, or set api=\"noop\" for validation only."};
+                     "The renderer needs a window to draw into.",
+                     "sceneToTexture with a null NativeSurface::view"};
     }
 
     bgfx::Init init;
@@ -1485,7 +1498,7 @@ kernel::Result<void> BgfxBackend::initialise(const BgfxConfig& config) {
     else if (config.api == "vulkan") init.type = bgfx::RendererType::Vulkan;
     else if (config.api == "d3d12") init.type = bgfx::RendererType::Direct3D12;
 
-    if (config.offscreen) {
+    if (config.offscreen()) {
         // Headless bgfx requires a 0x0 BACKBUFFER — it rejects init outright with
         // "resolution of non-existing backbuffer can't be larger than 0x0" otherwise. Our real
         // resolution lives on the offscreen framebuffer created below, not on the swap chain
@@ -1493,8 +1506,8 @@ kernel::Result<void> BgfxBackend::initialise(const BgfxConfig& config) {
         init.resolution.width = 0;
         init.resolution.height = 0;
     } else if (config.sceneToTexture) {
-        init.resolution.width = std::max(config.surfaceWidth != 0 ? config.surfaceWidth : config.viewport.width, 1u);
-        init.resolution.height = std::max(config.surfaceHeight != 0 ? config.surfaceHeight : config.viewport.height, 1u);
+        init.resolution.width = std::max(config.surface.width != 0 ? config.surface.width : config.viewport.width, 1u);
+        init.resolution.height = std::max(config.surface.height != 0 ? config.surface.height : config.viewport.height, 1u);
     } else {
         init.resolution.width = std::max(config.viewport.width, 1u);
         init.resolution.height = std::max(config.viewport.height, 1u);
@@ -1513,21 +1526,31 @@ kernel::Result<void> BgfxBackend::initialise(const BgfxConfig& config) {
     // thread, so it cannot deadlock. And the layer needs no window, which is what makes headless
     // rendering possible: Metal still refuses to initialise without one (line 557,
     // `if (NULL == ...->m_metalLayer) return false;`) but it never asks who owns it.
-    void* surface = config.nativeWindow;
 #if defined(__APPLE__)
-    if (config.offscreen && surface == nullptr) {
+    // The layer is made here, from the shell's view, so no shell and no Controller knows bgfx
+    // wants one (ADR 0012 step 5). Presenting, it covers the window in sceneToTexture mode and
+    // the viewport otherwise.
+    void* surface = nullptr;
+    if (config.offscreen()) {
         surface = createOffscreenMetalLayer(std::max(config.viewport.width, 1u),
                                            std::max(config.viewport.height, 1u));
-        if (surface == nullptr) {
-            return Error{ErrorCode::Internal,
-                         "The renderer could not create a drawing surface.",
-                         "createOffscreenMetalLayer returned null"};
-        }
-        impl_->ownedSurface = surface;   // released in shutdown()
+    } else {
+        surface = createMetalLayerForView(config.surface.view, init.resolution.width,
+                                          init.resolution.height, config.surface.scale);
     }
+    if (surface == nullptr) {
+        return Error{ErrorCode::Internal,
+                     "The renderer could not create a drawing surface.",
+                     config.offscreen() ? "createOffscreenMetalLayer returned null"
+                                        : "createMetalLayerForView returned null"};
+    }
+    impl_->ownedSurface = surface;   // released in shutdown()
+#else
+    // Windows and X11 take the window handle directly; nothing is made.
+    void* surface = config.surface.view;
 #endif
     init.platformData.nwh = surface;
-    init.platformData.ndt = config.nativeDisplay;
+    init.platformData.ndt = config.surface.display;
     init.callback = &impl_->callback;
 
     if (!bgfx::init(init)) {
@@ -1664,7 +1687,7 @@ Backend BgfxBackend::handle() noexcept {
 void BgfxBackend::Impl::createTargets(std::uint16_t w, std::uint16_t h) {
     // The scene's colour target. submit() renders into it whenever it exists, so creating it is
     // the whole of what sceneToTexture changes about drawing.
-    if (config.offscreen || config.sceneToTexture) {
+    if (config.offscreen() || config.sceneToTexture) {
         bgfx::TextureHandle colour = bgfx::createTexture2D(
             w, h, false, 1, bgfx::TextureFormat::RGBA8,
             BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
@@ -1745,7 +1768,10 @@ TextureId BgfxBackend::sceneTexture() const {
 
 void BgfxBackend::resizeSurface(std::uint32_t width, std::uint32_t height) {
     if (!impl_ || !impl_->initialised || !impl_->config.sceneToTexture) return;
-    bgfx::reset(std::max(width, 1u), std::max(height, 1u), BGFX_RESET_NONE);
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
+    impl_->resizeLayer(width, height);
+    bgfx::reset(width, height, BGFX_RESET_NONE);
 }
 
 kernel::Result<std::unique_ptr<IUiPass>> BgfxBackend::createUiPass(std::span<const UiAttribute> layout,

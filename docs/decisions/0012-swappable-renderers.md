@@ -229,7 +229,15 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
    work in between; shell_libgui now records scene, then interface, then presents.
    `tests/acceptance/frame_order.cpp` is the suite's first GPU test: it skips, saying why, where no
    GPU renderer starts.
-5. `NativeSurface`: the layer moves from `Controller` into the bgfx backend.
+5. ✅ `NativeSurface`: the layer moves from `Controller` into the bgfx backend.
+   `RendererConfig::surface` carries the shell's view, size and scale; a null view is offscreen
+   (`RendererConfig::offscreen()`), which replaced the separate flag. The bgfx backend makes the
+   CAMetalLayer from the view, owns it, resizes it before every `bgfx::reset`, and releases it
+   after shutdown. `MetalSurface.h` is private to `render/src`, and `Controller` has no
+   `#if defined(__APPLE__)` and no surface. A scene drawn into a window's texture with no window
+   is refused by every renderer (`renderer_registry.cpp`, red-checked). **Not done:**
+   `IUiPass::submit` still takes a `void*` for a torn-off window's surface; no shell tears one
+   off yet, and it becomes a `NativeSurface` with the first that does.
 6. The conformance suite, parameterised over `renderers()`, with the first pixel references.
    - ✅ **6a, the scene** (`tests/acceptance/renderer_conformance.cpp`): every renderer in the
      registry renders one scene through `app::Controller` and is checked on background, part,
