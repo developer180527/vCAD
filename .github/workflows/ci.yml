@@ -530,3 +530,134 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build-asan --output-on-failure --timeout 600
+
+  # The librhi renderer on Vulkan (ADR 0012), on lavapipe -- Mesa's software Vulkan driver, the
+  # one librhi's own CI lane uses. The only place its SPIR-V shaders actually draw: librhi does not
+  # build its Vulkan backend on macOS, and the matrix above does not build the renderer at all.
+  #
+  # Two inputs this repository cannot give itself:
+  #   * librhi is a PRIVATE repository, which this workflow's own token cannot read. A repository
+  #     secret LIBRHI_TOKEN -- a fine-grained token with read access to developer180527/librhi's
+  #     contents -- is what fetches it. Without it the job FAILS, naming the secret: a job that
+  #     skipped itself would read as "Vulkan checked" when nothing was.
+  #   * imgdiff, which the golden-picture test needs, is public and is cloned beside the checkout.
+  librhi-vulkan:
+    name: librhi on Vulkan (lavapipe)
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare binary cache directory
+        run: mkdir -p "${{ github.workspace }}/.vcpkg-archives"
+
+      # The Linux test job's archives: same triplet, same prefix, so OCCT is not built again.
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-archives
+          key: vcpkg-ubuntu-24.04-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'cmake/triplets/x64-linux.cmake') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-ubuntu-24.04-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'cmake/triplets/x64-linux.cmake') }}-
+            vcpkg-ubuntu-24.04-${{ env.VCPKG_COMMIT }}-
+
+      - name: System dependencies, and Vulkan on lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libgl1-mesa-dev libglu1-mesa-dev libx11-dev libxext-dev \
+            libxmu-dev libxi-dev libxt-dev libfontconfig1-dev libfreetype-dev \
+            libxrandr-dev libxinerama-dev libxcursor-dev libwayland-dev \
+            autoconf autoconf-archive automake libtool pkg-config gperf bison flex \
+            libvulkan-dev mesa-vulkan-drivers vulkan-tools
+
+      - name: The Vulkan device is lavapipe
+        # Said in the log, so a pass can be read as "drawn by lavapipe", not assumed.
+        run: vulkaninfo --summary
+
+      - name: librhi at vCAD's pin
+        id: librhi
+        env:
+          TOKEN: ${{ secrets.LIBRHI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::LIBRHI_TOKEN is not set: librhi is a private repository, and without it this job cannot fetch it, so Vulkan is NOT checked. Add a repository secret LIBRHI_TOKEN with read access to developer180527/librhi."
+            exit 1
+          fi
+          pin=$(sed -n 's/^set(LIBRHI_PIN \([0-9a-f]*\)).*/\1/p' cmake/CadLibrhi.cmake)
+          if [ -z "$pin" ]; then echo "::error::no LIBRHI_PIN in cmake/CadLibrhi.cmake"; exit 1; fi
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: developer180527/librhi
+          ref: ${{ steps.librhi.outputs.pin }}
+          token: ${{ secrets.LIBRHI_TOKEN }}
+          path: librhi
+      - uses: actions/checkout@v4
+        with:
+          repository: developer180527/imgdiff
+          path: imgdiff
+
+      - name: slangc 2026.19
+        # The compiler librhi pins (cmake/CadLibrhi.cmake); the SPIR-V is compiled here, not copied.
+        run: |
+          curl -fsSL -o slang.tar.gz \
+            https://github.com/shader-slang/slang/releases/download/v2026.19/slang-2026.19-linux-x86_64.tar.gz
+          mkdir -p slang && tar -xzf slang.tar.gz -C slang
+          echo "SLANGC=${{ github.workspace }}/slang/bin/slangc" >> "$GITHUB_ENV"
+          slang/bin/slangc -v
+
+      - uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT }}
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DVCPKG_OVERLAY_TRIPLETS=${{ github.workspace }}/cmake/triplets \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAD_BUILD_SPIKES=OFF -DCAD_BUILD_RENDER=ON \
+            -DCAD_SLANGC="$SLANGC" \
+            -DFETCHCONTENT_SOURCE_DIR_LIBRHI=${{ github.workspace }}/librhi \
+            -DCAD_IMGDIFF_DIR=${{ github.workspace }}/imgdiff 2>&1 | tee configure.log
+          # Each of these is a way to be green while drawing nothing on Vulkan.
+          grep -q "librhi: Vulkan backend ON" configure.log || { echo "::error::librhi's Vulkan backend was not built"; exit 1; }
+          grep -q "librhi renderer: on" configure.log || { echo "::error::the librhi renderer was not built"; exit 1; }
+          if grep -q "imgdiff not found" configure.log; then echo "::error::imgdiff was not found: the golden test would not be built"; exit 1; fi
+
+      - name: Count cached packages after configure
+        id: pkgs-after
+        if: ${{ !cancelled() }}
+        run: |
+          n=$(find "${{ github.workspace }}/.vcpkg-archives" -name '*.zip' 2>/dev/null | wc -l | tr -d ' ')
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+
+      - name: Build the tests
+        run: cmake --build build --target cad_tests -j
+
+      - name: librhi draws on Vulkan
+        # The librhi tests, and the golden test that holds it to the same pictures as Metal. Not the
+        # two that also need bgfx ("picks what bgfx picks", "renderers agree"): bgfx has no GPU on
+        # a headless runner. CAD_LIBRHI_INCOMPLETE opts in, as everywhere until ADR 0012 phase 6.
+        env:
+          CAD_LIBRHI_INCOMPLETE: '1'
+        run: |
+          set -o pipefail
+          ./build/tests/cad_tests '[librhi]~"librhi picks what bgfx picks"' 2>&1 | tee librhi.log
+          # Drawn by librhi on Vulkan, and nothing skipped: a test that cannot start librhi SKIPS,
+          # and a run of skips is green.
+          grep -q "renderer librhi on Vulkan" librhi.log || { echo "::error::librhi never started on Vulkan"; exit 1; }
+          if grep -q "SKIPPED" librhi.log; then echo "::error::a librhi test was skipped"; exit 1; fi
+
+      - name: Upload what differs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: librhi-vulkan
+          path: |
+            build/imgdiff-out/**
+            configure.log
+            librhi.log
+          retention-days: 7
+          if-no-files-found: ignore
