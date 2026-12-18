@@ -310,6 +310,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     host.shell->setHost(host.services());
+    // One frame BEFORE anything else runs: the first ended frame is what settles the renderer's
+    // start-up marker. Opening a file recomputes it through OCCT, and a crash there -- or a
+    // force-quit while a large part loads -- used to land while the marker still said "starting",
+    // and was recorded as a crash of the renderer, which with one renderer offered meant no launch
+    // could start again.
+    host.tick();
     // `vcad_libgui part.vcad` opens it, as the Qt shell does.
     if (argc > 1) {
         if (auto r = host.shell->open(argv[1]); !r)
