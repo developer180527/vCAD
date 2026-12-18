@@ -11,7 +11,7 @@
 //   1. a device, resources, a frame that clears to the background, and a capture
 //   2. the scene: shaded faces and edges in Slang, held to the conformance goldens
 //   3. picking         4. presenting to a window, with frames in flight
-//   5. the interface pass
+//   5. the interface pass, from libgui's instanced form (render/shaders/librhi/ui.slang)
 // Until phase 2 passes the conformance suite it reports itself unavailable (librhiAvailable), so no
 // one is given a renderer that draws only the background.
 

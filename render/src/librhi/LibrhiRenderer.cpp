@@ -311,6 +311,13 @@ struct LibrhiRenderer::Impl {
     /// is the interface's to fill (phase 5), and the scene is a texture it samples.
     bool presentsScene() const { return swapchain && !config.sceneToTexture; }
 
+    /// In sceneToTexture mode, the window's image for this frame, acquired by the interface pass
+    /// that fills it and presented when the frame ends. Invalid in every other frame.
+    rhi::TextureHandle windowImage;
+    /// Buffers made for one frame (the interface's instances, upload staging): destroyed once that
+    /// frame is SUBMITTED, which librhi then defers until the GPU has finished it.
+    std::vector<rhi::BufferHandle> retireAfterSubmit;
+
     rhi::CommandList open{};   // the frame being recorded: between IFrameSink::submit and present
     bool frameOpen = false;
     rhi::TimelineValue lastFrame = 0;
@@ -362,12 +369,17 @@ struct LibrhiRenderer::Impl {
         readback = {};
     }
 
-    kernel::Result<void> createPipelines() {
+    /// Where the compiled shaders are: $CAD_SHADER_DIR, the configuration's, the process default.
+    std::string shaderBase() const {
         const char* env = std::getenv("CAD_SHADER_DIR");
-        const std::string base = env != nullptr && *env != '\0'      ? std::string(env)
-                                 : !config.shaderDirectory.empty() ? config.shaderDirectory
-                                 : !shaderDirectory().empty()      ? shaderDirectory()
-                                                                   : std::string("shaders");
+        return env != nullptr && *env != '\0'      ? std::string(env)
+               : !config.shaderDirectory.empty() ? config.shaderDirectory
+               : !shaderDirectory().empty()      ? shaderDirectory()
+                                                 : std::string("shaders");
+    }
+
+    kernel::Result<void> createPipelines() {
+        const std::string base = shaderBase();
         if (device->backend() != rhi::Backend::Metal)
             return Error{ErrorCode::Unsupported, "The librhi renderer has shaders for Metal only so far.",
                          std::string("this device is ") + apiName(device->backend())};
@@ -584,7 +596,36 @@ struct LibrhiRenderer::Impl {
         open = {};
         slot->lastUse = v;
         resources->stamp(v);
+        // Submitted now, so a destroy from here on waits for it (rhi.h, rhiDestroyBuffer).
+        for (const rhi::BufferHandle b : retireAfterSubmit) device->destroy(b);
+        retireAfterSubmit.clear();
         return v;
+    }
+
+    /// A frame to record into: the scene's, or a new one if the interface comes first or alone.
+    bool ensureOpen() {
+        if (frameOpen) return true;
+        open = device->beginCommandList(rhi::QueueType::Graphics);
+        if (!open) return false;
+        nextSlot();
+        frameOpen = true;
+        return true;
+    }
+
+    /// The window's image for this frame, in sceneToTexture mode: acquired once, presented by
+    /// present(). Invalid when there is none this frame (the window resizing, or hidden).
+    rhi::TextureHandle acquireWindow() {
+        if (windowImage.valid()) return windowImage;
+        if (!swapchain || !config.sceneToTexture) return {};
+        auto image = swapchain->acquire();
+        if (!image) {
+            if (image.error().code != rhi::ErrorCode::NotReady) {
+                CAD_WARN(cad::log::Category::Render) << "librhi: no window image: " << std::string_view(image.error().message);
+            }
+            return {};
+        }
+        windowImage = *image;
+        return windowImage;
     }
 
     void submit(const SceneFrame& frame) {
@@ -721,7 +762,12 @@ struct LibrhiRenderer::Impl {
     void present() {
         if (!frameOpen) return;
         frameOpen = false;
-        const bool shown = presentsScene() && recordPresent();
+        bool shown = presentsScene() && recordPresent();
+        if (windowImage.valid()) {   // filled by the interface pass (sceneToTexture mode)
+            open->transition(rhi::Transition{.texture = windowImage, .layout = rhi::Layout::Present});
+            windowImage = {};
+            shown = true;
+        }
         lastFrame = submitRecorded();
         if (shown) {
             if (auto r = swapchain->present(); !r) {
@@ -825,6 +871,279 @@ public:
 
 private:
     LibrhiRenderer::Impl& impl_;
+};
+
+
+// ── the interface (phase 5) ───────────────────────────────────────────────────────────────────────
+
+namespace {
+
+/// What ui.slang reads as root words (ui.slang's header).
+struct UiWords {
+    std::uint32_t instances, texture;
+    float screenWidth, screenHeight, scale;
+};
+
+/// TextureId <-> a librhi texture: the generation above, the index + 1 below, so 0 stays None.
+TextureId toTextureId(rhi::TextureHandle t) {
+    return t.valid() ? TextureId{(std::uint64_t(t.generation) << 32) | (std::uint64_t(t.index) + 1)} : TextureId::None;
+}
+rhi::TextureHandle toLibrhiTexture(TextureId id) {
+    const auto v = static_cast<std::uint64_t>(id);
+    if (v == 0) return {};
+    return rhi::TextureHandle{std::uint32_t((v & 0xFFFFFFFFu) - 1), std::uint32_t(v >> 32)};
+}
+
+}  // namespace
+
+/// libgui's frame, from its instanced form (ui.slang). Draws into the window's image when the scene
+/// is a texture (sceneToTexture), or into an offscreen target for capture().
+class LibrhiUiPass final : public IUiPass {
+public:
+    explicit LibrhiUiPass(LibrhiRenderer::Impl& impl) : r_(impl) {}
+    ~LibrhiUiPass() override {
+        if (!r_.device) return;
+        (void)r_.device->waitIdle();
+        for (auto& p : pages_) if (p.texture.valid()) r_.device->destroy(p.texture);
+        for (auto& t : images_) r_.device->destroy(t);
+        for (auto* p : {&windowPipeline_, &capturePipeline_}) if (p->valid()) r_.device->destroy(*p);
+        if (captureTarget_.valid()) r_.device->destroy(captureTarget_);
+        if (captureReadback_.valid()) r_.device->destroy(captureReadback_);
+    }
+
+    kernel::Result<void> initialise() {
+        const std::string path = r_.shaderBase() + "/librhi/ui.metallib";
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (raw.empty())
+            return Error{ErrorCode::Unsupported, "The interface's shaders could not be loaded.",
+                         "expected the compiled librhi interface shaders at " + path};
+        shader_.resize(raw.size());
+        std::memcpy(shader_.data(), raw.data(), raw.size());
+        auto c = pipeline(rhi::Format::RGBA8Unorm);
+        if (!c) return fromRhi("build the interface's capture pipeline", c.error());
+        capturePipeline_ = *c;
+        if (r_.swapchain) {
+            auto w = pipeline(r_.swapchain->format());
+            if (!w) return fromRhi("build the interface's window pipeline", w.error());
+            windowPipeline_ = *w;
+        }
+        return {};
+    }
+
+    Geometry wants() const noexcept override { return Geometry::Instances; }
+
+    void submit(const UiFrame& frame, void* surface, std::uint32_t, std::uint32_t) override {
+        if (surface != nullptr) {
+            // A torn-off window is a swapchain of its own; not built yet. Said once, not every frame.
+            if (!warnedSurface_)
+                CAD_WARN(cad::log::Category::Render) << "librhi: the interface pass draws the main window only so far";
+            warnedSurface_ = true;
+            return;
+        }
+        if (!r_.ensureOpen()) return;
+        const rhi::TextureHandle image = r_.acquireWindow();
+        if (!image.valid()) return;   // nothing to show this frame; the scene still ran
+        record(frame, image, windowPipeline_, r_.swapchain->width(), r_.swapchain->height(), true);
+    }
+
+    void releaseSurface(void*) override {}
+
+    void setHostTextures(HostTextureFn fn, void* user) override {
+        host_ = fn;
+        hostUser_ = user;
+    }
+
+    TextureId createImage(std::span<const std::uint8_t> rgba, std::uint32_t width, std::uint32_t height) override {
+        if (width == 0 || height == 0 || rgba.size() != std::size_t(width) * height * 4) return TextureId::None;
+        auto t = r_.device->createTexture({.format = rhi::Format::RGBA8Unorm, .width = width, .height = height,
+                                           .usage = rhi::TextureUsage_Sampled | rhi::TextureUsage_CopyDst,
+                                           .debugName = "vcad interface image"});
+        if (!t) return TextureId::None;
+        // Uploaded now and waited for: an image is made once, not per frame.
+        rhi::CommandList cl = r_.device->beginCommandList(rhi::QueueType::Graphics);
+        if (!cl) return TextureId::None;
+        upload(cl, *t, rgba.data(), width, height, 4);
+        const auto v = r_.device->submit(rhi::QueueType::Graphics, cl);
+        (void)r_.device->wait(rhi::QueueType::Graphics, v);
+        for (const rhi::BufferHandle b : staging_) r_.device->destroy(b);
+        staging_.clear();
+        images_.push_back(*t);
+        return toTextureId(*t);
+    }
+
+    kernel::Result<std::vector<std::uint8_t>> capture(const UiFrame& frame, std::uint32_t width,
+                                                      std::uint32_t height) override {
+        if (r_.frameOpen)
+            return Error{ErrorCode::InvalidInput, "A frame is open: present it before reading the interface back.",
+                         "IUiPass::capture between IFrameSink::submit and present"};
+        if (width == 0 || height == 0) return Error{ErrorCode::InvalidInput, "Nothing to capture: a zero size."};
+        if (width != captureWidth_ || height != captureHeight_) {
+            if (captureTarget_.valid()) r_.device->destroy(captureTarget_);
+            if (captureReadback_.valid()) r_.device->destroy(captureReadback_);
+            auto t = r_.device->createTexture({.format = rhi::Format::RGBA8Unorm, .width = width, .height = height,
+                                               .usage = rhi::TextureUsage_RenderTarget, .debugName = "vcad interface capture"});
+            if (!t) return fromRhi("create the interface's capture target", t.error());
+            captureTarget_ = *t;
+            auto b = r_.device->createBuffer({.size = std::uint64_t(alignedPitch(width)) * height,
+                                              .usage = rhi::BufferUsage_CopyDst, .memory = rhi::MemoryKind::Readback,
+                                              .debugName = "vcad interface readback"});
+            if (!b) return fromRhi("create the interface's readback buffer", b.error());
+            captureReadback_ = *b;
+            captureWidth_ = width;
+            captureHeight_ = height;
+        }
+        if (!r_.ensureOpen()) return Error{ErrorCode::Internal, "The librhi renderer could not record a frame."};
+        record(frame, captureTarget_, capturePipeline_, width, height, false);
+        r_.open->transition(rhi::Transition{.texture = captureTarget_, .layout = rhi::Layout::CopySrc});
+        r_.open->copyTextureToBuffer(captureReadback_, 0, alignedPitch(width), captureTarget_);
+        r_.frameOpen = false;
+        const auto v = r_.submitRecorded();
+        if (auto w = r_.device->wait(rhi::QueueType::Graphics, v); !w) return fromRhi("read the interface back", w.error());
+        std::vector<std::uint8_t> out(std::size_t(width) * height * 4);
+        const auto* src = static_cast<const std::uint8_t*>(r_.device->mappedPointer(captureReadback_));
+        for (std::uint32_t y = 0; y < height; ++y)
+            std::memcpy(out.data() + std::size_t(y) * width * 4, src + std::size_t(y) * alignedPitch(width),
+                        std::size_t(width) * 4);
+        return out;
+    }
+
+private:
+    rhi::Result<rhi::PipelineHandle> pipeline(rhi::Format format) {
+        rhi::GraphicsPipelineDesc d{.vertex = {shader_, "vcad_ui_vs"},
+                                    .fragment = {shader_, "vcad_ui_fs"},
+                                    .colorCount = 1,
+                                    .cull = rhi::CullMode::None,
+                                    .disableDepthWrite = true,
+                                    .debugName = "vcad interface"};
+        d.colorFormats[0] = format;
+        // Premultiplied (libgui.h, BLENDING): src ONE, dst ONE_MINUS_SRC_ALPHA, colour and alpha.
+        d.perTargetBlend = true;
+        d.targets[0].enable = true;
+        d.targets[0].srcColor = rhi::BlendFactor::One;
+        d.targets[0].dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+        d.targets[0].srcAlpha = rhi::BlendFactor::One;
+        d.targets[0].dstAlpha = rhi::BlendFactor::OneMinusSrcAlpha;
+        return r_.device->createGraphicsPipeline(d);
+    }
+
+    /// Copies `rows` of `bytesPerTexel`-wide texels into `t` through a staging buffer, recorded into
+    /// `cl`; `t` ends in ShaderRead. The staging buffer is retired after the list is submitted.
+    void upload(rhi::CommandList& cl, rhi::TextureHandle t, const std::uint8_t* data, std::uint32_t w, std::uint32_t h,
+                std::uint32_t bytesPerTexel) {
+        const std::uint32_t row = w * bytesPerTexel;
+        const std::uint32_t pitch = (row + 255) / 256 * 256;
+        auto b = r_.device->createBuffer({.size = std::uint64_t(pitch) * h, .usage = rhi::BufferUsage_CopySrc,
+                                          .memory = rhi::MemoryKind::Upload, .debugName = "vcad interface upload"});
+        if (!b) return;
+        auto* dst = static_cast<std::uint8_t*>(r_.device->mappedPointer(*b));
+        for (std::uint32_t y = 0; y < h; ++y) std::memcpy(dst + std::size_t(y) * pitch, data + std::size_t(y) * row, row);
+        cl->transition(rhi::Transition{.texture = t, .layout = rhi::Layout::CopyDst, .discard = true});
+        cl->copyBufferToTexture(t, *b, 0, pitch);
+        cl->transition(rhi::Transition{.texture = t, .layout = rhi::Layout::ShaderRead});
+        staging_.push_back(*b);
+    }
+
+    /// Glyph atlas pages, as R8 textures, uploaded into the open frame when their version moved.
+    void syncAtlas(std::span<const UiFrame::AtlasPage> pages) {
+        if (pages_.size() < pages.size()) pages_.resize(pages.size());
+        for (std::size_t i = 0; i < pages.size(); ++i) {
+            const auto& src = pages[i];
+            Page& p = pages_[i];
+            if (src.size == 0 || src.data == nullptr) continue;   // a released slot: never drawn from
+            if (p.texture.valid() && p.version == src.version && p.size == src.size) continue;
+            if (!p.texture.valid() || p.size != src.size) {
+                if (p.texture.valid()) r_.device->destroy(p.texture);   // deferred past work already submitted
+                auto t = r_.device->createTexture({.format = rhi::Format::R8Unorm, .width = src.size, .height = src.size,
+                                                   .usage = rhi::TextureUsage_Sampled | rhi::TextureUsage_CopyDst,
+                                                   .debugName = "vcad glyph atlas"});
+                if (!t) {
+                    p = {};
+                    continue;
+                }
+                p.texture = *t;
+                p.size = src.size;
+            }
+            upload(r_.open, p.texture, src.data, src.size, src.size, 1);
+            p.version = src.version;
+        }
+    }
+
+    void record(const UiFrame& frame, rhi::TextureHandle target, rhi::PipelineHandle pipe, std::uint32_t w,
+                std::uint32_t h, bool window) {
+        rhi::CommandList& cl = r_.open;
+        syncAtlas(frame.atlasPages);
+        for (const rhi::BufferHandle b : staging_) r_.retireAfterSubmit.push_back(b);
+        staging_.clear();
+
+        // The instances, for this frame alone: retired once the frame is submitted.
+        rhi::BufferHandle instances;
+        if (frame.instanceCount != 0) {
+            if (frame.instanceStride != kInstanceBytes) {
+                // A different instance is a different contract version: refused, not drawn garbled.
+                if (!warnedStride_)
+                    CAD_ERROR(cad::log::Category::Render) << "librhi: libgui's instance is " << frame.instanceStride
+                                                          << " bytes; ui.slang reads " << kInstanceBytes;
+                warnedStride_ = true;
+                return;
+            }
+            auto b = r_.device->createBuffer({.size = frame.instances.size(), .usage = rhi::BufferUsage_Storage,
+                                              .memory = rhi::MemoryKind::Upload, .debugName = "vcad interface instances"});
+            if (!b) return;
+            std::memcpy(r_.device->mappedPointer(*b), frame.instances.data(), frame.instances.size());
+            instances = *b;
+            r_.retireAfterSubmit.push_back(*b);
+        }
+
+        // The scene, when it is the viewport's texture, is sampled: out of its target layout.
+        if (window && r_.colour.valid())
+            cl->transition(rhi::Transition{.texture = r_.colour, .layout = rhi::Layout::ShaderRead});
+        cl->transition(rhi::Transition{.texture = target, .layout = rhi::Layout::ColorTarget, .discard = true});
+        rhi::RenderingDesc pass{.colorCount = 1, .width = w, .height = h};
+        pass.colors[0] = {.texture = target, .clear = true};
+        std::copy(std::begin(frame.clear), std::end(frame.clear), pass.colors[0].clearColor);
+        cl->beginRendering(pass);
+        cl->setViewport({.x = 0, .y = 0, .width = float(w), .height = float(h)});
+        cl->setScissor(0, 0, w, h);
+        cl->setPipeline(pipe);
+        if (instances.valid()) {
+            for (const UiBatch& b : frame.instanceBatches) {
+                if (b.indexCount == 0) continue;
+                rhi::TextureHandle t;
+                if (b.host) {
+                    if (host_ != nullptr) t = toLibrhiTexture(host_(b.texture, hostUser_));
+                } else if (b.texture < pages_.size()) {
+                    t = pages_[b.texture].texture;
+                }
+                if (!t.valid()) continue;   // a host texture that is gone, or a page never uploaded
+                cl->setUserConstants(UiWords{instances.index, t.index, frame.logicalWidth, frame.logicalHeight, frame.scale});
+                cl->drawInstanced(6, b.indexCount, 0, b.firstIndex, 0);
+            }
+        }
+        cl->endRendering();
+        if (window) cl->transition(rhi::Transition{.texture = target, .layout = rhi::Layout::ColorTarget});
+    }
+
+    static constexpr std::uint32_t kInstanceBytes = 96;   // six float4s (ui.slang, Inst)
+
+    struct Page {
+        rhi::TextureHandle texture;
+        std::uint32_t size = 0;
+        std::uint64_t version = 0;
+    };
+
+    LibrhiRenderer::Impl& r_;
+    std::vector<std::byte> shader_;
+    rhi::PipelineHandle windowPipeline_, capturePipeline_;
+    std::vector<Page> pages_;
+    std::vector<rhi::TextureHandle> images_;
+    std::vector<rhi::BufferHandle> staging_;
+    HostTextureFn host_ = nullptr;
+    void* hostUser_ = nullptr;
+    rhi::TextureHandle captureTarget_;
+    rhi::BufferHandle captureReadback_;
+    std::uint32_t captureWidth_ = 0, captureHeight_ = 0;
+    bool warnedSurface_ = false, warnedStride_ = false;
 };
 
 LibrhiRenderer::LibrhiRenderer() : impl_(std::make_unique<Impl>()) {}
@@ -954,8 +1273,12 @@ kernel::Result<std::vector<std::uint8_t>> LibrhiRenderer::captureFrame() {
 }
 
 kernel::Result<std::unique_ptr<IUiPass>> LibrhiRenderer::createUiPass(std::span<const UiAttribute>, std::uint32_t) {
-    return Error{ErrorCode::Unsupported, "The librhi renderer cannot draw the interface yet.",
-                 "the interface pass is phase 5 of the librhi renderer (ADR 0012)"};
+    // The layout describes libgui's MESH form, which this pass does not read: it draws the
+    // instances, and checks their size per frame (LibrhiUiPass::record).
+    if (!impl_->device) return Error{ErrorCode::InvalidInput, "The renderer is not running."};
+    auto pass = std::make_unique<LibrhiUiPass>(*impl_);
+    if (auto r = pass->initialise(); !r) return r.error();
+    return std::unique_ptr<IUiPass>(std::move(pass));
 }
 
 bool librhiAvailable(std::string* why) {
@@ -965,8 +1288,8 @@ bool librhiAvailable(std::string* why) {
         // Keep in step with ADR 0012's phase list: this is the line a user reads when they ask why
         // librhi was not used, and it said "background only" for two phases after that stopped
         // being true.
-        *why = "incomplete: it draws, picks and presents the scene, but cannot draw the interface yet "
-               "(ADR 0012, librhi phases 1-4 of 6 done); set "
+        *why = "not offered yet: it draws, picks, presents and draws the interface, and is moved above "
+               "bgfx only in phase 6 of ADR 0012; set "
                "CAD_LIBRHI_INCOMPLETE=1 to try it";
     return false;
 }

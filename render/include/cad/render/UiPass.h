@@ -45,6 +45,16 @@ struct UiFrame {
     std::uint32_t vertexCount = 0;
     std::span<const std::uint32_t> indices;
     std::span<const UiBatch> batches;
+
+    /// The same frame in its INSTANCED form: `instanceCount` primitives of `instanceStride` bytes, one
+    /// per primitive, each drawn as six vertices (libgui_frame_instances). A pass that wants
+    /// Geometry::Instances draws these, and `instanceBatches`, whose firstIndex and indexCount then
+    /// count INSTANCES. Empty when the toolkit gave only the mesh form.
+    std::span<const std::byte> instances;
+    std::uint32_t instanceCount = 0;
+    std::uint32_t instanceStride = 0;
+    std::span<const UiBatch> instanceBatches;
+
     float logicalWidth = 0, logicalHeight = 0;  ///< the UI's coordinate space
     float scale = 1;                            ///< physical pixels per logical pixel
     float clear[4]{0, 0, 0, 1};                 ///< straight (not premultiplied) RGBA

@@ -56,7 +56,8 @@ TEST_CASE("librhi is not offered while it draws less than bgfx", "[render][librh
     CHECK(librhi->priority < bgfx->priority);
     std::string why;
     CHECK_FALSE(librhi->available(&why));
-    CHECK(why.find("incomplete") != std::string::npos);
+    // It says why, and how to opt in: phase 6, not completeness, is what holds it back now.
+    CHECK(why.find("CAD_LIBRHI_INCOMPLETE") != std::string::npos);
 
     // Asked for by name, it is that refusal -- not bgfx in its place.
     render::RendererConfig config;

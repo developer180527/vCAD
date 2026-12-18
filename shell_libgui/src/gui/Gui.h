@@ -84,6 +84,7 @@ private:
     explicit Surface(LibguiUi*);
     LibguiUi* ui_;
     mutable std::vector<render::UiBatch> batches_;
+    mutable std::vector<render::UiBatch> instanceBatches_;
     mutable std::vector<render::UiFrame::AtlasPage> pages_;
 };
 

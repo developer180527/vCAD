@@ -92,10 +92,19 @@ if(CAD_HAVE_LIBRHI)
               -target metallib -o "${_librhi_out}/scene.metallib"
       DEPENDS "${_librhi_src}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
       COMMENT "Slang -> metallib: librhi scene shaders")
-    add_custom_target(cad_librhi_shaders DEPENDS "${_librhi_out}/scene.metallib")
+    # The interface (librhi phase 5): a port of libgui's ui.wgsl, held to libgui's reference renderer.
+    set(_librhi_ui "${CMAKE_CURRENT_SOURCE_DIR}/shaders/librhi/ui.slang")
+    add_custom_command(OUTPUT "${_librhi_out}/ui.metallib"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${_librhi_out}"
+      COMMAND "${CAD_SLANGC}" "${_librhi_ui}" -I "${CAD_LIBRHI_SHADERS}" -warnings-disable 39029
+              -target metallib -o "${_librhi_out}/ui.metallib"
+      DEPENDS "${_librhi_ui}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
+      COMMENT "Slang -> metallib: librhi interface shaders")
+    add_custom_target(cad_librhi_shaders DEPENDS "${_librhi_out}/scene.metallib" "${_librhi_out}/ui.metallib")
     # As cad_shaders publishes its outputs: a shell copies shaders beside its binary when these
     # change. Without it the copy ran only for bgfx's, and librhi's never reached any shell.
-    set_target_properties(cad_librhi_shaders PROPERTIES CAD_SHADER_OUTPUTS "${_librhi_out}/scene.metallib")
+    set_target_properties(cad_librhi_shaders PROPERTIES
+      CAD_SHADER_OUTPUTS "${_librhi_out}/scene.metallib;${_librhi_out}/ui.metallib")
     add_dependencies(cad_render_librhi cad_librhi_shaders)
   endif()
 endif()

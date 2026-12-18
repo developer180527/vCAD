@@ -121,6 +121,19 @@ render::UiFrame Surface::output() const {
         batches_.push_back({b[i].texture_kind == 1, b[i].texture_index, b[i].first, b[i].count});
     f.batches = batches_;
 
+    // Both forms, every frame: libgui builds the instances anyway, and the mesh is the extra. The pass
+    // the renderer made draws whichever it wants (IUiPass::wants), so the shell takes either.
+    uint64_t nInst = 0, nInstBatches = 0;
+    const void* inst = libgui_frame_instances(ui_, &nInst);
+    const LibguiBatch* ib = libgui_frame_batches(ui_, &nInstBatches);
+    f.instanceStride = uint32_t(libgui_instance_stride());
+    f.instances = {static_cast<const std::byte*>(inst), std::size_t(nInst) * f.instanceStride};
+    f.instanceCount = uint32_t(nInst);
+    instanceBatches_.clear();
+    for (uint64_t i = 0; i < nInstBatches; ++i)
+        instanceBatches_.push_back({ib[i].texture_kind == 1, ib[i].texture_index, ib[i].first, ib[i].count});
+    f.instanceBatches = instanceBatches_;
+
     LibguiGlobals g{};
     libgui_frame_globals(ui_, &g);
     f.logicalWidth = g.screen_width;

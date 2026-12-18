@@ -355,7 +355,17 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    the stale buffer instead of replacing it fails it (red-checked), which also shows frames really
    were in flight. **Not checked:** a torn intermediate frame (reading one back waits, which removes
    frames in flight), and a window resized live.
-5. The interface pass, in the instanced form librhi can take, held to libgui's reference.
+5. ✅ The interface pass, from libgui's instanced form: `render/shaders/librhi/ui.slang`, a port of
+   libgui's `ui.wgsl` (render contract 5) function for function, with instances pulled from a
+   storage buffer as raw words and textures filtered by hand exactly as the reference does.
+   `UiFrame` now carries both forms (`instances`, `instanceBatches`) and `gui::Surface` fills both,
+   so a shell takes whichever pass the renderer makes. In sceneToTexture mode the pass acquires the
+   window's image inside the open frame and the frame's end presents it. Against libgui's CPU
+   reference (`ui_conformance_librhi`, every gallery scene at 1x and 2x): **20 of 20 within
+   tolerance**, no pixel more than 1/255 off -- the same agreement the bgfx port measures -- and no
+   validation errors. Turning the dash test off fails exactly the dashed scene (red-checked). The
+   libgui shell runs on it, checked on screen. **Not built:** a torn-off window (a second
+   swapchain; the shell docks in-app only today), said once in the log when asked for.
 6. Above bgfx in the registry.
 
 ## Open questions
