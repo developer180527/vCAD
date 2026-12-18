@@ -741,7 +741,7 @@ struct BgfxBackend::Impl {
     /// batch after the first was drawing with undefined ambient and highlight. Invisible in the
     /// single-batch offscreen spike, and in a real assembly it reads as inconsistent lighting
     /// rather than as a bug.
-    void applyShadingUniforms();
+    void applyShadingUniforms(float opacity = 1.0f);
 
     /// Binds the per-element highlight table. Needed by the shaded AND the edge pass.
     void applyHighlightLookup();
@@ -854,13 +854,14 @@ void BgfxBackend::Impl::applyHighlightLookup() {
     }
 }
 
-void BgfxBackend::Impl::applyShadingUniforms() {
+void BgfxBackend::Impl::applyShadingUniforms(float opacity) {
     // PER DRAW, with the others, and for the same reason: bgfx::submit discards uniform bindings,
     // so a section plane set once before the batch loop would clip the first draw and nothing else
     // — which looks like the cut applying to one body in an assembly.
     bgfx::setUniform(uSectionPlane, sectionPlane);
 
-    const float shading[4]{config.ambient, 0, 0, 0};
+    // y: the draw's opacity, written as alpha by fs_shaded (Batch::blended).
+    const float shading[4]{config.ambient, opacity, 0, 0};
     if (bgfx::isValid(uShading)) bgfx::setUniform(uShading, shading);
     // u_highlight now carries the LOOKUP GEOMETRY, not a colour: xy are the texture dimensions the
     // shader needs to turn an element slot into a texel, z is whether a lookup is available at all.
@@ -1054,7 +1055,7 @@ std::uint32_t BgfxBackend::Impl::submitBatches(const SceneFrame& frame, bgfx::Vi
             // therefore no silent truncation.
             bgfx::setInstanceDataBuffer(bgfx::DynamicVertexBufferHandle{inst->idx},
                                         range.instanceOffset, range.instanceCount);
-            applyShadingUniforms();
+            applyShadingUniforms(batch.blended ? kTranslucentOpacity : 1.0f);
             // No backface culling, deliberately. Imported CAD geometry has inconsistent face
             // winding — foreign STEP and IGES routinely mix orientations — and the shader
             // already lights both sides. Culling would buy nothing except a second silent way

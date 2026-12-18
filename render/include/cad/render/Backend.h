@@ -139,18 +139,23 @@ struct Batch {
     /// appears when nothing is in the way is not an answer.
     bool onTop = false;
 
-    /// Alpha-blended, and not writing depth.
+    /// Alpha-blended at kTranslucentOpacity, and not writing depth.
     ///
-    /// **This does not yet make the fill see-through.** The shaded fragment shader emits alpha 1,
-    /// so blending against it is opaque; per-instance alpha needs a uniform, because i_data3.w
-    /// already carries the element-id base. The sketch profile is therefore an opaque fill today.
-    /// It is named for what it sets, not for the look it is aiming at.
+    /// The opacity is PER DRAW, not per instance -- an instance's last float already carries its
+    /// element-id base -- so every renderer passes it with the draw (bgfx in u_shading.y, librhi as
+    /// a root word) and its shaded fragment shader writes it as alpha. Until that was wired the
+    /// shaders wrote 1 and the sketch profile, the only blended batch, was an opaque fill; the
+    /// "sketch" conformance golden now holds it see-through.
     ///
     /// The depth-write suppression is doing real work regardless: a surface drawn over the model
     /// that wrote depth would occlude it in the depth buffer while showing it through the colour
     /// buffer, so edges drawn afterwards would vanish for no visible reason.
     bool blended = false;
 };
+
+/// How opaque a blended batch is: a light tint that leaves the face behind it plainly visible, as
+/// Inventor and SolidWorks shade a closed sketch profile.
+inline constexpr float kTranslucentOpacity = 0.35f;
 
 /// Edge batch. Separate stream: line primitives, own pass, own depth bias (ADR 0007
 /// decision 5).

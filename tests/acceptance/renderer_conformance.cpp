@@ -26,6 +26,7 @@
 
 #include "cad/app/Controller.h"
 #include "cad/render/Renderer.h"
+#include "cad/sketch/Sketch.h"
 
 #include "RenderTolerance.h"
 #include "imgdiff/imgdiff.hpp"
@@ -110,6 +111,50 @@ cad::document::ObjectId setUp(Controller& app, const std::string& id) {
     return box;
 }
 
+/// The scenes beyond the plain and selected box: what the scene puts in batches no box ever reaches.
+/// Run on a Controller that setUp() brought up, with the box in view.
+///
+///   sketch          the sketch being edited, a closed rectangle: its profile's fill is BLENDED and
+///                   drawn ON TOP, its outline on top, and the sketch's own edges are the overlay
+///   sketch-preview  a line placed and the pointer elsewhere: the dashed preview edges, on top
+///   section         a cylinder sketched on through its middle with Slice on: the SECTION plane,
+///                   which cuts away everything between the camera and the plane
+///
+/// Each was a path no picture checked: a renderer could draw all three wrongly and pass the rest.
+std::map<std::string, imgdiff::Image> sketchScenes(Controller& app, cad::document::ObjectId box) {
+    std::map<std::string, imgdiff::Image> out;
+    REQUIRE(app.beginSketchOn(cad::sketch::Plane::XY) != cad::document::ObjectId{});
+    app.setSketchTool(Controller::SketchTool::Rectangle);
+    app.sketchClickAt(100, 80);
+    app.sketchClickAt(220, 160);
+    out.insert_or_assign("sketch", capture(app));
+
+    app.setSketchTool(Controller::SketchTool::Line);
+    app.sketchClickAt(60, 200);
+    app.sketchHoverAt(260, 50);
+    out.insert_or_assign("sketch-preview", capture(app));
+    app.cancelSketch();
+
+    // A part of its own for the section: the box's sketch planes lie on its faces, where a cut takes
+    // all of it or none. The cylinder stands on the origin, so XZ cuts it in half. The box is selected
+    // HERE: entering a sketch clears the selection, so one made before this call is gone by now.
+    app.select(box, false);
+    REQUIRE(app.selection() == std::vector<cad::document::ObjectId>{box});
+    for (const auto& c : app.commands())
+        if (c.id == "edit.delete") c.invoke();
+    for (const auto& c : app.commands())
+        if (c.id == "feature.cylinder") c.invoke();
+    app.refresh();
+    app.clearSelection();
+    app.fitView();
+    REQUIRE(app.beginSketchOn(cad::sketch::Plane::XZ) != cad::document::ObjectId{});
+    app.setSliceEnabled(true);
+    REQUIRE(app.sliceEnabled());
+    out.insert_or_assign("section", capture(app));
+    app.cancelSketch();
+    return out;
+}
+
 }  // namespace
 
 TEST_CASE("every renderer draws the scene it is given", "[render][gpu][conformance]") {
@@ -175,6 +220,10 @@ TEST_CASE("every renderer draws the scene it is given", "[render][gpu][conforman
         CHECK(back.passed);   // the same renderer, the same scene: identical
     }
 
+    SECTION("the sketch, its preview and a section match their goldens") {
+        for (const auto& [name, img] : sketchScenes(app, box)) checkGolden(img, name, id);
+    }
+
 }
 
 TEST_CASE("renderers agree with each other", "[render][gpu][conformance]") {
@@ -202,6 +251,7 @@ TEST_CASE("renderers agree with each other", "[render][gpu][conformance]") {
         images[f.id].insert_or_assign("box", capture(app));
         app.select(box, false);
         images[f.id].insert_or_assign("box-selected", capture(app));
+        for (auto& [name, img] : sketchScenes(app, box)) images[f.id].insert_or_assign(name, std::move(img));
     }
     if (images.size() < 2)
         SKIP(images.size() << " renderer(s) could start here; agreement needs two (" << cannot << ")");
@@ -241,6 +291,9 @@ TEST_CASE("librhi, while it is built, draws the goldens", "[render][gpu][conform
     REQUIRE(centre.hit);
     CHECK(centre.object == box);
     CHECK_FALSE(app.pickAt(1, 1).hit);
+    // The sketch, its preview and a section: blended, on-top and section batches, overlay edges.
+    // Last: it deletes the box for the section's cylinder.
+    for (const auto& [name, img] : sketchScenes(app, box)) checkGolden(img, name, "librhi");
     // Every draw above was accepted by librhi's validation.
     CHECK(app.renderer()->info().validationErrors == 0);
 #if defined(_WIN32)

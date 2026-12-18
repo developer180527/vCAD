@@ -2,7 +2,7 @@ $input v_normal, v_color, v_ids, v_wpos
 
 #include <bgfx_shader.sh>
 
-uniform vec4 u_shading;      // x = ambient, y = unused, z = unused, w = unused
+uniform vec4 u_shading;      // x = ambient, y = opacity (Batch::blended), z = unused, w = unused
 
 // xy = highlight lookup size in texels, z = 1 when the lookup is bound, w = unused.
 //
@@ -73,5 +73,5 @@ void main()
 		kind = floor(texture2D(s_highlight, uv).x * 255.0 + 0.5);
 	}
 
-	gl_FragColor = vec4(mix(base, highlightTint(kind), highlightStrength(kind)), 1.0);
+	gl_FragColor = vec4(mix(base, highlightTint(kind), highlightStrength(kind)), u_shading.y);
 }

@@ -17,6 +17,7 @@
 //   0 the frame's buffer          1 vertices (CadVertex or EdgeVertex)    2 instances (Instance)
 //   3 edges: colour, RGBA8        4, 5 edges: screen offset in pixels (float bits)
 //   6 edges: 1 = keep only highlighted fragments (the thickening pass)
+//   7 faces: opacity, written as alpha (float bits; 1 unless the batch is blended)
 import rhi.indirect;
 import rhi.bindless;
 
@@ -126,7 +127,7 @@ float4 vcad_shaded_fs(VOut i) : SV_Target
     const float ambient = frameWord(5).x;
     const float lit = ambient + (1.0 - ambient) * saturate(key + fill);
     const uint kind = highlightOf(i.slot);
-    return float4(lerp(i.colour * lit, highlightTint(kind), highlightStrength(kind)), 1.0);
+    return float4(lerp(i.colour * lit, highlightTint(kind), highlightStrength(kind)), asfloat(rhi_userWord(7)));
 }
 
 // ── edges ─────────────────────────────────────────────────────────────────────────────────────────

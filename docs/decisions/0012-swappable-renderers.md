@@ -322,9 +322,12 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    table is a storage buffer of bytes rather than a texture. Against the bgfx goldens it is
    **identical: MAE 0** on both scenes, on Metal; a dimmed fill light fails the plain scene
    (red-checked). `renderer_conformance.cpp` holds it to the goldens with
-   `CAD_LIBRHI_INCOMPLETE=1` until it is offered. **Not checked by any picture yet:** the
-   section plane, translucent and on-top batches, the sketch overlay; Metal only (SPIR-V and DXIL
-   are not built).
+   `CAD_LIBRHI_INCOMPLETE=1` until it is offered. **Checked by pictures since phase 5**
+   (`sketch`, `sketch-preview`, `section` goldens): the section plane, translucent and on-top
+   batches, the sketch overlay and its dashed preview -- and the first of those found that NEITHER
+   renderer drew a blended batch see-through (both shaders wrote alpha 1, as Batch::blended's
+   comment admitted); both now take the opacity per draw. Metal only (SPIR-V and DXIL are not
+   built).
 3. ✅ Picking: the id pass draws faces then edges (`LessEqual`, depth written, so an edge on its
    face wins) into an R32Uint target -- an integer, where bgfx packs RGBA8 -- and only the picked
    rectangle is copied back. Point, rectangle and aperture follow the bgfx picker's rules.
@@ -354,7 +357,8 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    end byte for byte as a fresh renderer draws the last state, with no validation errors. Writing
    the stale buffer instead of replacing it fails it (red-checked), which also shows frames really
    were in flight. **Not checked:** a torn intermediate frame (reading one back waits, which removes
-   frames in flight), and a window resized live.
+   frames in flight). A window resized live was checked on screen in both shells (`VCAD_RESIZE`):
+   grown, turned portrait, shrunk; drawn right at each size, nothing in the log.
 5. ✅ The interface pass, from libgui's instanced form: `render/shaders/librhi/ui.slang`, a port of
    libgui's `ui.wgsl` (render contract 5) function for function, with instances pulled from a
    storage buffer as raw words and textures filtered by hand exactly as the reference does.

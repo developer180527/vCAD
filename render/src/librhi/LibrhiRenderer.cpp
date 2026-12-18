@@ -79,6 +79,7 @@ struct DrawWords {
     std::uint32_t frame, vertices, instances, edgeColour;
     float offsetX = 0, offsetY = 0;
     std::uint32_t highlightOnly = 0;
+    float opacity = 1.0f;   // faces: written as alpha (Batch::blended)
 };
 
 // D3D12 copies rows at a 256-byte pitch; every backend accepts it, so one rule for all.
@@ -526,7 +527,8 @@ struct LibrhiRenderer::Impl {
             }
             open->setPipeline((pick ? pickShaded : shaded)[batch.blended ? 1 : 0][batch.onTop ? 1 : 0]);
             open->setIndexBuffer(ib, 0, rhi::IndexType::Uint32);
-            open->setUserConstants(DrawWords{slot->words.index, vb.index, inst.index, 0});
+            open->setUserConstants(DrawWords{slot->words.index, vb.index, inst.index, 0, 0, 0, 0,
+                                             batch.blended ? kTranslucentOpacity : 1.0f});
             for (const DrawRange& range : batch.ranges) {
                 if (range.instanceCount == 0) continue;
                 stats.instancesRequested += range.instanceCount;
