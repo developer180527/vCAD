@@ -271,7 +271,14 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
      tried failed a whole-pixel shift for the wrong reason, one long thin edge line, and would have
      failed a correct renderer on any scene with long edges: hence solid regions, eroded twice
      because the selection outline is about 3 px wide.
-7. The two guards.
+7. ✅ The two guards. `tools/check_layering.py` forbids every public header that declares a
+   renderer (a class deriving `IRenderer`) and every graphics library include in every directory
+   outside `render/`, shells, tests and spikes included. The audit's `renderer_construction` check
+   allows a renderer to be constructed only in `render/src/Renderers.cpp`. Both FIND the renderers
+   rather than list them, so a librhi or WebGPU backend is guarded the day it is written, and both
+   fail rather than pass when they find none. `tools/audit/selftest.py` proves each can fail.
+   **Changed from the plan:** the spikes no longer construct `BgfxBackend`; they ask
+   `createRenderer` for bgfx by name, so they measure the path the product ships.
 8. The fallback chain and the start-up marker, tested with a renderer built to fail.
 
 Then the librhi backend, written against a seam that no longer mentions bgfx.

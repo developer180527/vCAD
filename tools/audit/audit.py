@@ -24,6 +24,7 @@ Every check here is shaped by a drift this repository actually had:
   single_assembly  -- the stack is built in cad::runtime and nowhere else.       (Controller/Session)
   layer_graph      -- cad-internal dependencies follow a declared ALLOW-list.    (the runtime gap)
   ffi_mirror       -- a hand-written Rust copy of a C struct matches its order.   (the CadHost SIGSEGV)
+  renderer_construction -- a renderer is made by render::createRenderer only.    (ADR 0012)
 
 # The baseline is a ratchet, not an allow-list that rots
 
@@ -187,6 +188,64 @@ def check_single_assembly(root: Path) -> CheckResult:
                 f"builds a {component} -- the document stack is assembled in cad::runtime only; "
                 f"use cad::runtime::DocumentRuntime",
                 f"{rel.as_posix()}:{line_of(text, index)}"))
+    return result
+
+
+# ── check: renderer_construction ────────────────────────────────────────────────────────────
+
+# ADR 0012: a renderer is made by render::createRenderer and nowhere else. It is the only place that
+# knows which renderers this build has, tries them in order, refuses one that would draw nothing, and
+# records why each failed. Code that constructs a backend directly skips all of that, and a user whose
+# machine cannot run that backend gets a blank viewport instead of the next renderer.
+RENDERER_FACTORY = "render/src/Renderers.cpp"
+
+# A renderer is any class deriving IRenderer, found rather than listed: the librhi and WebGPU
+# backends are guarded the day they are written, without anyone remembering to add them here.
+_RENDERER_CLASS = re.compile(r"\bclass\s+([A-Za-z_]\w*)\s*(?:final\s*)?:\s*public\s+(?:\w+::)*IRenderer\b")
+
+
+def renderer_classes(root: Path) -> set[str]:
+    found: set[str] = set()
+    for rel, path in source_files(root):
+        if top_layer(rel) != "render":
+            continue
+        found |= set(_RENDERER_CLASS.findall(strip_comments(path.read_text(encoding="utf-8", errors="replace"))))
+    return found
+
+
+def check_renderer_construction(root: Path) -> CheckResult:
+    result = CheckResult("renderer_construction")
+    classes = renderer_classes(root)
+    if not classes:
+        return result   # examined stays 0 and the floor fails the run: detection broke, not a clean tree
+    names = "|".join(sorted(classes))
+    patterns = [
+        re.compile(rf"make_(?:unique|shared)\s*<\s*{_QUAL}({names})\s*>"),
+        re.compile(rf"\bnew\s+{_QUAL}({names})\b"),
+        # a value: `render::BgfxBackend backend;`, `BgfxBackend b{}`, `BgfxBackend b = ...`
+        re.compile(rf"(?<![\w:&*<]){_QUAL}({names})\s+[A-Za-z_]\w*\s*(?:[;({{]|=(?!=))"),
+        # a temporary: `= BgfxBackend{}`, `f(BgfxBackend())`, `return BgfxBackend{...}`. Recognised by
+        # what comes before it, so the class's own `BgfxBackend();` and `BgfxBackend::BgfxBackend()`
+        # are not constructions.
+        re.compile(rf"(?:[=(,{{]|\breturn)\s*{_QUAL}({names})\s*(?:\{{|\(\s*\))"),
+    ]
+    seen: set[str] = set()
+    for rel, path in source_files(root):
+        result.examined += 1
+        if rel.as_posix() == RENDERER_FACTORY:
+            continue
+        text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+        for pattern in patterns:
+            for m in pattern.finditer(text):
+                key = f"{rel.as_posix()}:{m.group(1)}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                result.findings.append(Finding(
+                    "renderer_construction", key,
+                    f"constructs {m.group(1)} directly -- a renderer is made by render::createRenderer "
+                    f"({RENDERER_FACTORY}), which tries, refuses and falls back (ADR 0012)",
+                    f"{rel.as_posix()}:{line_of(text, m.start())}"))
     return result
 
 
@@ -492,11 +551,12 @@ CHECKS: dict[str, Callable[[Path], CheckResult]] = {
     "single_assembly": check_single_assembly,
     "layer_graph": check_layer_graph,
     "ffi_mirror": check_ffi_mirror,
+    "renderer_construction": check_renderer_construction,
 }
 
 # Collapse floors: below these the check examined too little to mean anything. Set well under
 # today's counts (see the report's `examined`) so growth never trips them and a vanished tree does.
-FLOORS = {"single_assembly": 300, "layer_graph": 300, "ffi_mirror": 9}
+FLOORS = {"single_assembly": 300, "layer_graph": 300, "ffi_mirror": 9, "renderer_construction": 300}
 
 BASELINE = "tools/audit/baseline.json"
 

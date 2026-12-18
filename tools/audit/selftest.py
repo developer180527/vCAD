@@ -168,6 +168,85 @@ pub struct NotInTheHeader { pub a: u32 }
     expect(result.examined == 3, "three mirrors examined (the orphan is reported, not counted)")
 
 
+# ── renderer_construction ───────────────────────────────────────────────────────────────────
+
+_RENDER_HEADERS = {
+    "render/include/cad/render/Renderer.h": "class IRenderer { public: virtual ~IRenderer(); };\n",
+    "render/include/cad/render/BgfxBackend.h": (
+        "class BgfxBackend final : public IRenderer {\npublic:\n    BgfxBackend();\n"
+        "    ~BgfxBackend() override;\n    BgfxBackend(const BgfxBackend&) = delete;\n};\n"),
+    # Found, not listed: a backend nobody has told the audit about is guarded too.
+    "render/src/RhiRenderer.h": "class RhiRenderer : public cad::render::IRenderer {};\n",
+}
+
+with tree({
+    **_RENDER_HEADERS,
+    # The one legitimate home.
+    "render/src/Renderers.cpp": "auto b = std::make_unique<BgfxBackend>();\nauto r = std::make_unique<RhiRenderer>();\n",
+    # The class's own constructor, declared and defined: not a construction.
+    "render/src/BgfxBackend.cpp": "BgfxBackend::BgfxBackend() : impl_(x) {}\nBgfxBackend::~BgfxBackend() {}\n",
+    # Every form of construction, outside the factory.
+    "spikes/a/main.cpp": "render::BgfxBackend backend;\n",
+    "spikes/b/main.cpp": "auto p = std::make_unique<render::BgfxBackend>();\n",
+    "app/src/c.cpp": "auto* p = new RhiRenderer;\n",
+    "shell_qt/src/d.cpp": "auto b = render::BgfxBackend{};\n",
+    "tests/e.cpp": "use(BgfxBackend());\n",
+    # Near-misses: uses, references, comments, strings.
+    "app/src/near.cpp": (
+        "// render::BgfxBackend backend; was how this used to start\n"
+        "void f(render::BgfxBackend& b, const RhiRenderer* r);\n"
+        "std::unique_ptr<render::IRenderer> g = render::createRenderer(c, \"bgfx\").value();\n"
+        "const char* s = \"new RhiRenderer\";\n"),
+}) as tmp:
+    found = keys(audit.check_renderer_construction(Path(tmp)))
+    for key in ("spikes/a/main.cpp:BgfxBackend", "spikes/b/main.cpp:BgfxBackend", "app/src/c.cpp:RhiRenderer",
+                "shell_qt/src/d.cpp:BgfxBackend", "tests/e.cpp:BgfxBackend"):
+        expect(key in found, f"renderer_construction flags {key}")
+    expect(not any(k.startswith("render/src/") for k in found),
+           "renderer_construction leaves createRenderer and the class's own constructor alone")
+    expect(not any(k.startswith("app/src/near.cpp") for k in found),
+           "renderer_construction ignores references, pointers, comments and strings")
+
+with tree({"render/src/Renderers.cpp": "int x;\n", "app/src/a.cpp": "int y;\n"}) as tmp:
+    result = audit.check_renderer_construction(Path(tmp))
+    expect(result.examined == 0,
+           "renderer_construction examines nothing, so its floor fails, when no renderer class is found")
+
+# ── check_layering: the renderer header rule ────────────────────────────────────────────────
+# tools/check_layering.py is a build step, not an audit check, but its renderer rule (ADR 0012) is
+# proven here beside renderer_construction so that it, too, has been seen failing.
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import check_layering  # noqa: E402
+
+
+def layering(files: dict[str, str]) -> tuple[int, str]:
+    with tree(files) as tmp:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = check_layering.main(tmp)
+        return code, err.getvalue()
+
+
+_PUBLIC = {
+    "render/include/cad/render/Renderer.h": "class IRenderer {};\n",
+    "render/include/cad/render/BgfxBackend.h": "class BgfxBackend final : public IRenderer {};\n",
+    "render/include/cad/render/RhiRenderer.h": "class RhiRenderer : public render::IRenderer {};\n",
+    "render/src/Renderers.cpp": '#include "cad/render/BgfxBackend.h"\n#include <bgfx/bgfx.h>\n',
+}
+for where, include in (("shell_qt/src/View.cpp", "cad/render/BgfxBackend.h"),
+                        ("tests/acceptance/t.cpp", "cad/render/RhiRenderer.h"),
+                        ("spikes/s/main.cpp", "cad/render/BgfxBackend.h"),
+                        ("shell_ios/Bridge/V.mm", "bgfx/platform.h")):
+    code, err = layering({**_PUBLIC, where: f'#include "{include}"\n'})
+    expect(code == 1 and where in err, f"check_layering refuses <{include}> in {where}")
+code, _ = layering({**_PUBLIC, "app/src/a.cpp": '#include "cad/render/Renderer.h"\n#include "cad/render/Scene.h"\n'})
+expect(code == 0, "check_layering allows Renderer.h above render/, and render/ its own backends")
+code, err = layering({"render/include/cad/render/Renderer.h": "class IRenderer {};\n"})
+expect(code == 1 and "no header" in err, "check_layering fails, not passes, when it finds no renderer header")
+
 # ── the runner: baseline and floors ─────────────────────────────────────────────────────────
 
 # The C header is present so that ffi_mirror has nothing to say: without it these runs fail on "header

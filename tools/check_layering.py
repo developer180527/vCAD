@@ -45,7 +45,6 @@ FORBIDDEN: dict[str, list[str]] = {
     ],
     "app": [
         "imgdiff",      # image comparison is for tests, not the product
-        "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
         "bgfx/", "bx/",   # app talks to render through cad/render, not the RHI directly
@@ -55,7 +54,6 @@ FORBIDDEN: dict[str, list[str]] = {
     # because everything it exposes has to be callable from Swift and from a plugin.
     "abi": [
         "imgdiff",      # image comparison is for tests, not the product
-        "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
         "bgfx/", "bx/", "Diligent",
@@ -72,7 +70,6 @@ FORBIDDEN: dict[str, list[str]] = {
     # make it unusable by the C session it exists to serve.
     "runtime": [
         "imgdiff",      # image comparison is for tests, not the product
-        "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
         "bgfx/", "bx/", "Diligent",
@@ -85,11 +82,31 @@ FORBIDDEN: dict[str, list[str]] = {
     # The libgui shell: libgui only through its own directory, and never Qt or the RHI directly --
     # it draws through cad::render, like every other shell.
     "shell_libgui": [
-        "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "Q",
         "bgfx/", "bx/", "Diligent",
     ],
 }
+
+# ADR 0012: above `render/`, a renderer is reached through cad/render/Renderer.h and nothing else, so
+# that a machine which cannot run one renderer can be given another. Every public header that
+# declares a renderer -- a class deriving IRenderer -- is forbidden in EVERY directory outside
+# render/: the layers above, the shells, the tests and the spikes alike. Found, not listed, so the
+# librhi and WebGPU backends are covered the day their headers exist. So is the graphics library
+# itself. Finding no renderer header at all fails the check: detection broke, not a clean tree.
+RENDER_PUBLIC = Path("render/include/cad/render")
+RENDERER_CLASS_RE = re.compile(r"\bclass\s+\w+\s*(?:final\s*)?:\s*public\s+(?:\w+::)*IRenderer\b")
+GRAPHICS_LIBRARIES = ("bgfx/", "bx/", "bimg/")
+
+
+def renderer_headers(root: Path) -> list[str]:
+    """Include paths ("cad/render/BgfxBackend.h") of the public headers that declare a renderer."""
+    found = []
+    for path in sorted((root / RENDER_PUBLIC).glob("*.h")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if RENDERER_CLASS_RE.search(text):
+            found.append(f"cad/render/{path.name}")
+    return found
+
 
 # Narrow, deliberate exemptions. Each needs a comment justifying it.
 EXEMPT_FILES: set[str] = set()
@@ -123,6 +140,12 @@ def main(root_arg: str) -> int:
     root = Path(root_arg).resolve()
     violations: list[str] = []
 
+    backends = renderer_headers(root)
+    if not backends:
+        print(f"Layering check broken: no header in {RENDER_PUBLIC} declares a renderer "
+              "(a class deriving IRenderer), so the renderer rule would check nothing.", file=sys.stderr)
+        return 1
+
     for path in root.rglob("*"):
         if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
             continue
@@ -133,16 +156,30 @@ def main(root_arg: str) -> int:
             continue
         if any(part in {"planegcs", "assetlib"} for part in path.parts):
             continue
-        layer = layer_of(path, root)
-        if layer is None:
+        rel_path = path.relative_to(root)
+        if rel_path.parts and (rel_path.parts[0] in {"engine", "vcpkg_installed"} or rel_path.parts[0].startswith("build")):
             continue
-        rel = str(path.relative_to(root))
+        rel = str(rel_path)
         if rel in EXEMPT_FILES:
+            continue
+        layer = layer_of(path, root)
+        above_render = rel_path.parts[:1] != ("render",)
+        if layer is None and not above_render:
             continue
 
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+
+        if above_render:
+            for inc in INCLUDE_RE.findall(text):
+                if inc in backends:
+                    violations.append(f"{rel}: includes the renderer header <{inc}>; reach a renderer "
+                                      "through cad/render/Renderer.h (ADR 0012)")
+                elif inc.startswith(GRAPHICS_LIBRARIES):
+                    violations.append(f"{rel}: includes <{inc}>; only render/ talks to a graphics library")
+        if layer is None:
             continue
 
         for inc in INCLUDE_RE.findall(text):

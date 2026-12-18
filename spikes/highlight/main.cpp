@@ -16,7 +16,7 @@
 #include "cad/document/Document.h"
 #include "cad/features/Builtins.h"
 #include "cad/recompute/Engine.h"
-#include "cad/render/BgfxBackend.h"
+#include "cad/render/Renderer.h"
 #include "cad/render/Camera.h"
 #include "cad/render/Scene.h"
 #include "cad/naming/ElementName.h"
@@ -35,19 +35,18 @@ using namespace cad;
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-    render::BgfxConfig config;
+    render::RendererConfig config;
     config.viewport.width = 800;
     config.viewport.height = 600;
 
-    render::BgfxBackend backend;
-    if (auto r = backend.initialise(config); !r) {
-        std::fprintf(stderr, "init failed: %s\n", r.error().message.c_str());
+    // createRenderer refuses a renderer that would draw nothing, so no GPU is an error here.
+    auto made = render::createRenderer(config, "bgfx");
+    if (!made) {
+        std::fprintf(stderr, "init failed: %s (%s)\n", made.error().message.c_str(),
+                     made.error().detail.c_str());
         return 1;
     }
-    if (backend.rendererName() == "Noop") {
-        std::fprintf(stderr, "FAIL: no GPU; this spike measures pixels and cannot run headless.\n");
-        return 1;
-    }
+    render::IRenderer& backend = *made.value();
 
     // A box, then a fillet on it — the case that was reported, because the fillet is where the
     // dithering was worst and it is also what makes the mesh's element count grow.
@@ -124,7 +123,7 @@ int main() {
     }
 
     render::CameraController camera;
-    camera.setHomogeneousDepth(backend.homogeneousDepth());
+    camera.setHomogeneousDepth(backend.info().homogeneousDepth);
     camera.fit(scene.bounds(), config.viewport);
     scene.setViewport(config.viewport);
     scene.setCamera(camera.matrices(config.viewport));
@@ -392,7 +391,7 @@ int main() {
         pickOk = false;
     }
 
-    backend.shutdown();
+    made.value().reset();   // the renderer shuts down when destroyed
 
     std::printf("\n");
     if (!pickOk) return 1;

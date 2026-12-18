@@ -8,7 +8,7 @@
 #include "cad/document/Document.h"
 #include "cad/features/Builtins.h"
 #include "cad/recompute/Engine.h"
-#include "cad/render/BgfxBackend.h"
+#include "cad/render/Renderer.h"
 #include "cad/render/Camera.h"
 #include "cad/render/Scene.h"
 
@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
 
     const bool noop = argc > 1 && std::string(argv[1]) == "--noop";
 
-    render::BgfxConfig config;
+    render::RendererConfig config;
     config.viewport.width = 512;
     config.viewport.height = 384;
     if (noop) config.api = "noop";
@@ -51,21 +51,18 @@ int main(int argc, char** argv) {
     // runs anywhere with a GPU and no window server at all.
 
     step("bgfx init");
-    render::BgfxBackend backend;
-    if (auto r = backend.initialise(config); !r) {
-        std::fprintf(stderr, "init failed: %s (%s)\n", r.error().message.c_str(),
-                     r.error().detail.c_str());
+    // Through createRenderer, the one way the product makes a renderer (ADR 0012), asked for bgfx by
+    // name. It refuses a missing shader and a silent Noop fallback itself, with the reason.
+    auto made = render::createRenderer(config, "bgfx");
+    if (!made) {
+        std::fprintf(stderr, "init failed: %s (%s)\n", made.error().message.c_str(),
+                     made.error().detail.c_str());
         return 1;
     }
-    std::printf("renderer: %s   homogeneousDepth: %s   programs: %s\n",
-                backend.rendererName().c_str(),
-                backend.homogeneousDepth() ? "true (OpenGL [-1,1])" : "false (Metal/D3D [0,1])",
-                backend.programsReady() ? "loaded" : "MISSING");
-    if (!noop && backend.rendererName() == "Noop") {
-        std::fprintf(stderr,
-                     "FAIL: bgfx fell back to Noop — it could not create a real device.\n");
-        return 1;
-    }
+    render::IRenderer& backend = *made.value();
+    const render::RendererInfo info = backend.info();
+    std::printf("renderer: %s   homogeneousDepth: %s\n", info.api.c_str(),
+                info.homogeneousDepth ? "true (OpenGL [-1,1])" : "false (Metal/D3D [0,1])");
 
     // A box, recomputed, tessellated, batched, submitted.
     recompute::FeatureRegistry registry = features::builtins();
@@ -99,7 +96,7 @@ int main(int argc, char** argv) {
     render::CameraController camera;
     // The depth convention MUST come from the renderer. Assuming OpenGL's [-1,1] on Metal
     // depth-clips every fragment and the frame comes out empty with no error at all.
-    camera.setHomogeneousDepth(backend.homogeneousDepth());
+    camera.setHomogeneousDepth(info.homogeneousDepth);
     camera.fit(scene.bounds(), config.viewport);
     scene.setViewport(config.viewport);
     scene.setCamera(camera.matrices(config.viewport));
@@ -201,6 +198,5 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("OK\n");
-    backend.shutdown();
     return 0;
 }

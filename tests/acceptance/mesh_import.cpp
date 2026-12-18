@@ -33,9 +33,10 @@ using namespace cad;
 namespace {
 
 /// A tetrahedron, as ASCII STL. Four triangles is enough to show that nothing is named; the
-/// behaviour does not change with size, only the cost does.
-std::filesystem::path writeTetrahedron() {
-    const auto path = std::filesystem::temp_directory_path() / "vcad_mesh_import.stl";
+/// behaviour does not change with size, only the cost does. One file per test, named by the caller:
+/// ctest runs tests in parallel, and two sharing a name had one delete the file the other was reading.
+std::filesystem::path writeTetrahedron(const char* name) {
+    const auto path = std::filesystem::temp_directory_path() / name;
     std::ofstream out(path, std::ios::trunc);
     out << "solid tetra\n";
     const char* facets[] = {
@@ -61,7 +62,7 @@ std::filesystem::path writeTetrahedron() {
 }   // namespace
 
 TEST_CASE("a mesh imports as geometry, with no element names", "[import][mesh]") {
-    const auto path = writeTetrahedron();
+    const auto path = writeTetrahedron("vcad_mesh_import_names.stl");
 
     app::Controller c;
     const auto imported = c.importFile(path);
@@ -105,7 +106,7 @@ TEST_CASE("importing a mesh is not slow", "[import][mesh]") {
     // The cost this exists to remove. Four triangles cannot show a minute's difference, so this
     // only guards the shape of the thing: an import that started naming meshes again would show up
     // here first on a corpus file, and here eventually as the fixture grows.
-    const auto path = writeTetrahedron();
+    const auto path = writeTetrahedron("vcad_mesh_import_speed.stl");
     const auto start = std::chrono::steady_clock::now();
 
     app::Controller c;

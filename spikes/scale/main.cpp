@@ -17,7 +17,7 @@
 #include "cad/document/Document.h"
 #include "cad/features/Builtins.h"
 #include "cad/recompute/Engine.h"
-#include "cad/render/BgfxBackend.h"
+#include "cad/render/Renderer.h"
 #include "cad/render/Camera.h"
 #include "cad/render/Scene.h"
 
@@ -60,21 +60,19 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    render::BgfxConfig config;
+    render::RendererConfig config;
     config.viewport.width = 1280;
     config.viewport.height = 800;
 
-    render::BgfxBackend backend;
-    if (auto r = backend.initialise(config); !r) {
-        std::fprintf(stderr, "init failed: %s (%s)\n", r.error().message.c_str(),
-                     r.error().detail.c_str());
+    // createRenderer refuses a renderer that would draw nothing, so every timing below is real.
+    auto made = render::createRenderer(config, "bgfx");
+    if (!made) {
+        std::fprintf(stderr, "init failed: %s (%s)\n", made.error().message.c_str(),
+                     made.error().detail.c_str());
         return 1;
     }
-    if (backend.rendererName() == "Noop") {
-        std::fprintf(stderr, "FAIL: no real GPU device; every timing below would be a lie.\n");
-        return 1;
-    }
-    std::printf("renderer: %s   viewport: %ux%u\n", backend.rendererName().c_str(),
+    render::IRenderer& backend = *made.value();
+    std::printf("renderer: %s   viewport: %ux%u\n", backend.info().api.c_str(),
                 config.viewport.width, config.viewport.height);
     std::printf("target: %u instances from %u unique parts\n\n", instanceCount, uniqueParts);
 
@@ -174,7 +172,7 @@ int main(int argc, char** argv) {
     }
 
     render::CameraController camera;
-    camera.setHomogeneousDepth(backend.homogeneousDepth());
+    camera.setHomogeneousDepth(backend.info().homogeneousDepth);
     camera.fit(scene.bounds(), config.viewport);
     scene.setViewport(config.viewport);
     scene.setCamera(camera.matrices(config.viewport));
@@ -463,7 +461,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    backend.shutdown();
+    made.value().reset();   // the renderer shuts down when destroyed
     if (failures != 0) {
         std::fprintf(stderr, "\n%d claim(s) failed.\n", failures);
         return 1;
