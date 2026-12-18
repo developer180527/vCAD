@@ -336,35 +336,34 @@ mod tests {
     #[test]
     fn every_accessor_is_total_for_a_null_handle_and_an_out_of_range_index() {
         let mut buffer = [0i8; 64];
-        for doc in [std::ptr::null::<CadDxfDocument>()] {
-            unsafe {
-                assert_eq!(cad_dxf_entity_count(doc), 0);
-                assert_eq!(cad_dxf_entity_kind(doc, 0), -1);
-                assert_eq!(cad_dxf_entity_radius(doc, 99), 0.0);
-                assert_eq!(cad_dxf_entity_start_angle(doc, 99), 0.0);
-                assert_eq!(cad_dxf_entity_end_angle(doc, 99), 0.0);
-                assert_eq!(cad_dxf_entity_flags(doc, 99), 0);
-                assert_eq!(cad_dxf_entity_point_count(doc, 99), 0);
-                assert_eq!(cad_dxf_entity_bulge_count(doc, 99), 0);
-                assert_eq!(cad_dxf_entity_bulge(doc, 99, 99), 0.0);
-                assert_eq!(cad_dxf_entity_layer(doc, 99, buffer.as_mut_ptr(), 64), 0);
-                assert_eq!(cad_dxf_malformed_count(doc), 0);
-                assert_eq!(cad_dxf_unsupported_count(doc), 0);
-                assert_eq!(
-                    cad_dxf_unsupported_name(doc, 99, buffer.as_mut_ptr(), 64),
-                    0
-                );
-                assert_eq!(cad_dxf_unsupported_occurrences(doc, 99), 0);
+        let doc = std::ptr::null::<CadDxfDocument>();
+        unsafe {
+            assert_eq!(cad_dxf_entity_count(doc), 0);
+            assert_eq!(cad_dxf_entity_kind(doc, 0), -1);
+            assert_eq!(cad_dxf_entity_radius(doc, 99), 0.0);
+            assert_eq!(cad_dxf_entity_start_angle(doc, 99), 0.0);
+            assert_eq!(cad_dxf_entity_end_angle(doc, 99), 0.0);
+            assert_eq!(cad_dxf_entity_flags(doc, 99), 0);
+            assert_eq!(cad_dxf_entity_point_count(doc, 99), 0);
+            assert_eq!(cad_dxf_entity_bulge_count(doc, 99), 0);
+            assert_eq!(cad_dxf_entity_bulge(doc, 99, 99), 0.0);
+            assert_eq!(cad_dxf_entity_layer(doc, 99, buffer.as_mut_ptr(), 64), 0);
+            assert_eq!(cad_dxf_malformed_count(doc), 0);
+            assert_eq!(cad_dxf_unsupported_count(doc), 0);
+            assert_eq!(
+                cad_dxf_unsupported_name(doc, 99, buffer.as_mut_ptr(), 64),
+                0
+            );
+            assert_eq!(cad_dxf_unsupported_occurrences(doc, 99), 0);
 
-                let mut x = -1.0;
-                let mut y = -1.0;
-                assert_eq!(cad_dxf_entity_point(doc, 0, 0, &mut x, &mut y), 0);
-                assert_eq!(
-                    (x, y),
-                    (-1.0, -1.0),
-                    "a failed read must not touch the outputs"
-                );
-            }
+            let mut x = -1.0;
+            let mut y = -1.0;
+            assert_eq!(cad_dxf_entity_point(doc, 0, 0, &mut x, &mut y), 0);
+            assert_eq!(
+                (x, y),
+                (-1.0, -1.0),
+                "a failed read must not touch the outputs"
+            );
         }
     }
 
