@@ -326,8 +326,17 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    (`sketch`, `sketch-preview`, `section` goldens): the section plane, translucent and on-top
    batches, the sketch overlay and its dashed preview -- and the first of those found that NEITHER
    renderer drew a blended batch see-through (both shaders wrote alpha 1, as Batch::blended's
-   comment admitted); both now take the opacity per draw. Metal only (SPIR-V and DXIL are not
-   built).
+   comment admitted); both now take the opacity per draw.
+
+   **Vulkan: built and validated, never run.** Both shaders compile to SPIR-V on every platform
+   (one module, entry points by name) beside the metallibs, the renderer loads the file its device
+   runs, creates the device presentation-ready (librhi's `presentable`, for Vulkan's window
+   extensions) and presents to an X11 window or an HWND off Apple. Both modules pass Khronos
+   `spirv-val --target-env vulkan1.3` (SPIRV-Tools 2025.1). Nothing has drawn with them: librhi
+   does not build its Vulkan backend on macOS (MoltenVK is not its target), and CI does not build
+   the renderer. librhi's viewport flip makes Y the same as Metal's, so the shaders are unchanged;
+   a first run on Linux (lavapipe, as librhi's own CI lane) is what proves the rest. DXIL for D3D12
+   is not built, and the renderer names that when asked.
 3. ✅ Picking: the id pass draws faces then edges (`LessEqual`, depth written, so an edge on its
    face wins) into an R32Uint target -- an integer, where bgfx packs RGBA8 -- and only the picked
    rectangle is copied back. Point, rectangle and aperture follow the bgfx picker's rules.

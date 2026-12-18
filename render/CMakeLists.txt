@@ -80,33 +80,43 @@ if(CAD_HAVE_LIBRHI)
   target_link_libraries(cad_render PRIVATE cad_render_librhi)
   target_compile_definitions(cad_render PRIVATE CAD_HAVE_LIBRHI=1)
 
-  # Its shaders: Slang, compiled ahead of time beside bgfx's, into shaders/librhi/. A metallib on
-  # Apple, the only platform the renderer has run on; SPIR-V and DXIL join when it is built where
-  # Vulkan and D3D12 are (the renderer names the file it could not find).
-  set(_librhi_src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/librhi/scene.slang")
+  # Its shaders: Slang, compiled ahead of time beside bgfx's, into shaders/librhi/. SPIR-V for
+  # Vulkan everywhere, and a metallib for Metal on Apple; the renderer loads the one its device runs
+  # (LibrhiRenderer.cpp, shaderFile). DXIL for D3D12 is not built yet, and the renderer says so.
+  # Two files: scene.slang (faces, edges, picking, presenting) and ui.slang (libgui's ui.wgsl).
   set(_librhi_out "${CMAKE_BINARY_DIR}/shaders/librhi")
+  set(_librhi_deps "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang")
+  set(_librhi_targets spirv)
   if(APPLE)
-    add_custom_command(OUTPUT "${_librhi_out}/scene.metallib"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${_librhi_out}"
-      COMMAND "${CAD_SLANGC}" "${_librhi_src}" -I "${CAD_LIBRHI_SHADERS}" -warnings-disable 39029
-              -target metallib -o "${_librhi_out}/scene.metallib"
-      DEPENDS "${_librhi_src}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
-      COMMENT "Slang -> metallib: librhi scene shaders")
-    # The interface (librhi phase 5): a port of libgui's ui.wgsl, held to libgui's reference renderer.
-    set(_librhi_ui "${CMAKE_CURRENT_SOURCE_DIR}/shaders/librhi/ui.slang")
-    add_custom_command(OUTPUT "${_librhi_out}/ui.metallib"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${_librhi_out}"
-      COMMAND "${CAD_SLANGC}" "${_librhi_ui}" -I "${CAD_LIBRHI_SHADERS}" -warnings-disable 39029
-              -target metallib -o "${_librhi_out}/ui.metallib"
-      DEPENDS "${_librhi_ui}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
-      COMMENT "Slang -> metallib: librhi interface shaders")
-    add_custom_target(cad_librhi_shaders DEPENDS "${_librhi_out}/scene.metallib" "${_librhi_out}/ui.metallib")
-    # As cad_shaders publishes its outputs: a shell copies shaders beside its binary when these
-    # change. Without it the copy ran only for bgfx's, and librhi's never reached any shell.
-    set_target_properties(cad_librhi_shaders PROPERTIES
-      CAD_SHADER_OUTPUTS "${_librhi_out}/scene.metallib;${_librhi_out}/ui.metallib")
-    add_dependencies(cad_render_librhi cad_librhi_shaders)
+    list(APPEND _librhi_targets metallib)
   endif()
+  set(_librhi_outputs "")
+  foreach(_name scene ui)
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/librhi/${_name}.slang")
+    foreach(_target IN LISTS _librhi_targets)
+      set(_ext "${_target}")
+      set(_flags "")
+      if(_target STREQUAL "spirv")
+        set(_ext "spv")
+        # One module holding every entry point, each under its own name: the renderer asks for
+        # "vcad_shaded_vs" and the rest by name, as it does in the metallib.
+        set(_flags -fvk-use-entrypoint-name)
+      endif()
+      set(_out "${_librhi_out}/${_name}.${_ext}")
+      add_custom_command(OUTPUT "${_out}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_librhi_out}"
+        COMMAND "${CAD_SLANGC}" "${_src}" -I "${CAD_LIBRHI_SHADERS}" -warnings-disable 39029
+                -target ${_target} ${_flags} -o "${_out}"
+        DEPENDS "${_src}" ${_librhi_deps}
+        COMMENT "Slang -> ${_target}: librhi ${_name} shaders")
+      list(APPEND _librhi_outputs "${_out}")
+    endforeach()
+  endforeach()
+  add_custom_target(cad_librhi_shaders DEPENDS ${_librhi_outputs})
+  # As cad_shaders publishes its outputs: a shell copies shaders beside its binary when these
+  # change. Without it the copy ran only for bgfx's, and librhi's never reached any shell.
+  set_target_properties(cad_librhi_shaders PROPERTIES CAD_SHADER_OUTPUTS "${_librhi_outputs}")
+  add_dependencies(cad_render_librhi cad_librhi_shaders)
 endif()
 target_link_libraries(cad_render PUBLIC cad::kernel cad::naming cad::document cad::recompute)
 target_link_libraries(cad_render PRIVATE bgfx::bgfx bgfx::bx)

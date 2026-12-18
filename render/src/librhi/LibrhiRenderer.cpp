@@ -379,19 +379,33 @@ struct LibrhiRenderer::Impl {
                                                  : std::string("shaders");
     }
 
-    kernel::Result<void> createPipelines() {
-        const std::string base = shaderBase();
-        if (device->backend() != rhi::Backend::Metal)
-            return Error{ErrorCode::Unsupported, "The librhi renderer has shaders for Metal only so far.",
-                         std::string("this device is ") + apiName(device->backend())};
-        const std::string path = base + "/librhi/scene.metallib";
+    /// One of the compiled shader files, in the form this device runs: a metallib on Metal, SPIR-V on
+    /// Vulkan (render/CMakeLists.txt builds both). D3D12 has none built yet, and says so by name.
+    kernel::Result<std::vector<std::byte>> shaderFile(const std::string& name) const {
+        std::string ext;
+        switch (device->backend()) {
+            case rhi::Backend::Metal: ext = ".metallib"; break;
+            case rhi::Backend::Vulkan: ext = ".spv"; break;
+            default:
+                return Error{ErrorCode::Unsupported, "The librhi renderer has no shaders for this graphics API yet.",
+                             std::string("this device is ") + apiName(device->backend()) +
+                                 "; shaders are built for Metal and Vulkan"};
+        }
+        const std::string path = shaderBase() + "/librhi/" + name + ext;
         std::ifstream in(path, std::ios::binary);
         const std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (raw.empty())
             return Error{ErrorCode::Unsupported, "The renderer's shaders could not be loaded.",
                          "expected the compiled librhi shaders at " + path};
-        shaderBytes.resize(raw.size());
-        std::memcpy(shaderBytes.data(), raw.data(), raw.size());
+        std::vector<std::byte> bytes(raw.size());
+        std::memcpy(bytes.data(), raw.data(), raw.size());
+        return bytes;
+    }
+
+    kernel::Result<void> createPipelines() {
+        auto loaded = shaderFile("scene");
+        if (!loaded) return loaded.error();
+        shaderBytes = std::move(loaded.value());
 
         // The scene and the id pass are the same geometry under the same depth rules; only the
         // fragment shader and the target's format differ.
@@ -914,14 +928,9 @@ public:
     }
 
     kernel::Result<void> initialise() {
-        const std::string path = r_.shaderBase() + "/librhi/ui.metallib";
-        std::ifstream in(path, std::ios::binary);
-        const std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (raw.empty())
-            return Error{ErrorCode::Unsupported, "The interface's shaders could not be loaded.",
-                         "expected the compiled librhi interface shaders at " + path};
-        shader_.resize(raw.size());
-        std::memcpy(shader_.data(), raw.data(), raw.size());
+        auto loaded = r_.shaderFile("ui");
+        if (!loaded) return loaded.error();
+        shader_ = std::move(loaded.value());
         auto c = pipeline(rhi::Format::RGBA8Unorm);
         if (!c) return fromRhi("build the interface's capture pipeline", c.error());
         capturePipeline_ = *c;
@@ -938,8 +947,9 @@ public:
     void submit(const UiFrame& frame, void* surface, std::uint32_t, std::uint32_t) override {
         if (surface != nullptr) {
             // A torn-off window is a swapchain of its own; not built yet. Said once, not every frame.
-            if (!warnedSurface_)
+            if (!warnedSurface_) {
                 CAD_WARN(cad::log::Category::Render) << "librhi: the interface pass draws the main window only so far";
+            }
             warnedSurface_ = true;
             return;
         }
@@ -1083,9 +1093,10 @@ private:
         if (frame.instanceCount != 0) {
             if (frame.instanceStride != kInstanceBytes) {
                 // A different instance is a different contract version: refused, not drawn garbled.
-                if (!warnedStride_)
+                if (!warnedStride_) {
                     CAD_ERROR(cad::log::Category::Render) << "librhi: libgui's instance is " << frame.instanceStride
                                                           << " bytes; ui.slang reads " << kInstanceBytes;
+                }
                 warnedStride_ = true;
                 return;
             }
@@ -1182,7 +1193,9 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
     else if (!config.api.empty())
         return Error{ErrorCode::Unsupported, "The librhi renderer has no '" + config.api + "' API."};
 
-    auto made = rhi::createDevice(desc);
+    // Presenting needs, on Vulkan, the window system's instance extensions: asked for at device
+    // creation (rhi_present.h). Harmless elsewhere, and only when there is a window.
+    auto made = rhi::createDevice(config.offscreen() ? desc : rhi::presentable(desc));
     if (!made) return fromRhi("create a GPU device", made.error());
     impl_->device = std::move(*made);
     // librhi's Null backend validates and draws nothing: the same trap as bgfx's Noop, refused the
@@ -1208,8 +1221,24 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
         impl_->surfaceWidth = std::max(w, 1u);
         impl_->surfaceHeight = std::max(h, 1u);
 #else
-        return Error{ErrorCode::Unsupported, "The librhi renderer presents on Apple platforms only so far.",
-                     "its shaders are built for Metal only (ADR 0012, librhi phase 2)"};
+        // The window itself is the surface: an HWND on Windows, an X11 window (and its display) on
+        // Linux, which is what NativeSurface carries. Wayland would need the wl_surface, which no
+        // shell hands over yet.
+        const std::uint32_t w = config.sceneToTexture ? config.surface.width : config.viewport.width;
+        const std::uint32_t h = config.sceneToTexture ? config.surface.height : config.viewport.height;
+        rhi::SwapchainDesc sd{.nativeSurface = config.surface.view, .width = std::max(w, 1u), .height = std::max(h, 1u)};
+#if !defined(_WIN32)
+        if (config.surface.display == nullptr)
+            return Error{ErrorCode::Unsupported, "The renderer could not attach to the window.",
+                         "an X11 window needs its Display (NativeSurface::display)"};
+        sd.windowSystem = RHI_WINDOW_SYSTEM_XLIB;
+        sd.nativeDisplay = config.surface.display;
+#endif
+        auto sc = rhi::createSwapchain(*impl_->device, sd);
+        if (!sc) return fromRhi("create the window's swapchain", sc.error());
+        impl_->swapchain = std::move(*sc);
+        impl_->surfaceWidth = std::max(w, 1u);
+        impl_->surfaceHeight = std::max(h, 1u);
 #endif
     }
     impl_->resources = std::make_unique<LibrhiResources>(*impl_->device);
