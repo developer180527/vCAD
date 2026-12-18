@@ -58,6 +58,22 @@ if(CAD_SHADERS_AVAILABLE)
 endif()
 
 target_include_directories(cad_render PUBLIC include)
+
+# The librhi renderer (ADR 0012): its own library, because it alone is C++23 (librhi's C++ wrapper
+# uses std::expected) and alone links librhi. Its header names no librhi type, so cad_render's
+# registry (src/Renderers.cpp) stays C++20 and constructs it like any other renderer.
+include(CadLibrhi)
+if(CAD_HAVE_LIBRHI)
+  add_library(cad_render_librhi STATIC src/librhi/LibrhiRenderer.cpp)
+  cad_set_warnings(cad_render_librhi)
+  set_target_properties(cad_render_librhi PROPERTIES CAD_LAYER core)
+  target_compile_features(cad_render_librhi PRIVATE cxx_std_23)
+  target_include_directories(cad_render_librhi PRIVATE include)
+  # cad_render's own public dependencies, for its headers; not cad_render itself, which links this.
+  target_link_libraries(cad_render_librhi PRIVATE rhi::rhi cad::kernel cad::naming cad::document cad::recompute cad::log)
+  target_link_libraries(cad_render PRIVATE cad_render_librhi)
+  target_compile_definitions(cad_render PRIVATE CAD_HAVE_LIBRHI=1)
+endif()
 target_link_libraries(cad_render PUBLIC cad::kernel cad::naming cad::document cad::recompute)
 target_link_libraries(cad_render PRIVATE bgfx::bgfx bgfx::bx)
 target_include_directories(cad_render PRIVATE ${OpenCASCADE_INCLUDE_DIR})

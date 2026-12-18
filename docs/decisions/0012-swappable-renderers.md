@@ -294,6 +294,33 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
 
 Then the librhi backend, written against a seam that no longer mentions bgfx.
 
+## The librhi renderer, in phases
+
+The first renderer after bgfx, built in six phases, each one commit. It is in the registry from the
+first, BELOW bgfx and reporting itself unavailable with the reason, so nobody is handed a renderer
+that draws less than bgfx would; `CAD_LIBRHI_INCOMPLETE=1` brings it up for its own tests and its
+developer. It moves above bgfx in the last phase, when it passes everything bgfx does.
+
+- **Build:** librhi is pinned like libgui (`cmake/CadLibrhi.cmake`, `LIBRHI_PIN`,
+  `-DFETCHCONTENT_SOURCE_DIR_LIBRHI` for a local checkout). It needs slangc 2026.19 for its
+  shaders; without it the renderer is not built, said at configure. Its own library,
+  `cad_render_librhi`, is the only C++23 code in vCAD (librhi's C++ wrapper uses `std::expected`);
+  `LibrhiRenderer.h` names no librhi type, so the registry stays C++20 and constructs it like bgfx.
+  Objective-C++ is enabled at the top level on Apple for librhi's Metal backend.
+- **Validation is never fatal.** librhi's default on a validation error is to print and abort;
+  vCAD logs it and counts it in `RendererInfo::validationErrors`, which the tests require to be 0.
+
+1. ✅ A device, GPU uploads (one buffer per upload: librhi sub-allocates, so bgfx's arenas are not
+   needed), a frame that clears to the background, and a capture. librhi's validation found a
+   missing layout transition on the first run; the test failed on it before the fix.
+2. The scene: shaded faces and edges in Slang, pulling vertices by index (librhi has no vertex
+   buffers), held to the scene conformance goldens within the measured tolerance.
+3. Picking: the id pass, and point, rectangle and aperture picks.
+4. Presenting: a swapchain on the CAMetalLayer (`MetalSurface`), frames in flight, and the scene
+   in a texture for shell_libgui.
+5. The interface pass, in the instanced form librhi can take, held to libgui's reference.
+6. Above bgfx in the registry.
+
 ## Open questions
 
 1. **Which WebGPU?** wgpu is Rust; from C++ it is `wgpu-native` behind `webgpu.h`, or Dawn behind

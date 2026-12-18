@@ -69,6 +69,9 @@ TEST_CASE("a scene drawn into a window's texture needs the window, from every re
 
     for (const auto& f : render::renderers()) {
         INFO("renderer '" << f.id << "'");
+        // One that is not offered here refuses for that reason first; this is about the rest.
+        std::string why;
+        if (f.available != nullptr && !f.available(&why)) continue;
         auto r = render::createRenderer(config, f.id);
         // Refused, rather than coming up offscreen with a texture nobody will ever show.
         REQUIRE_FALSE(r.ok());

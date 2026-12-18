@@ -70,6 +70,10 @@ struct RendererInfo {
     /// NDC depth convention. Feed it to CameraController: getting it wrong depth-clips the whole
     /// scene and draws nothing, with no error.
     bool homogeneousDepth = false;
+    /// Errors the graphics API's validation has reported since this renderer started. Each is a bug
+    /// in the renderer, logged as it happens and never fatal to the application; tests require 0.
+    /// A renderer without validation, or with it compiled out, reports 0.
+    std::uint64_t validationErrors = 0;
 };
 
 class IRenderer {

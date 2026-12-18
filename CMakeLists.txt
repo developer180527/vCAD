@@ -12,6 +12,14 @@ project(CAD
   DESCRIPTION "Cross-platform parametric CAD"
   LANGUAGES CXX C)
 
+# Objective-C++ on Apple, enabled HERE for the same reason as Swift below: librhi's Metal backend is
+# Objective-C++, and a language enabled only inside its subdirectory leaves the generator without
+# the compile rule ("CMAKE_OBJCXX_COMPILE_OBJECT not set"). render/'s own .mm files compile as
+# Objective-C++ with it, which is what they are.
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
+
 # Windows has no rpath. A DLL is found beside the executable or on PATH, and nowhere else -- so
 # with CMake's default layout, cad_tests.exe lands in build/tests while planegcs.dll lands in
 # build/modules/planegcs, and the test binary cannot start. That is not a CI problem to paper over

@@ -2,6 +2,9 @@
 
 #include "cad/render/BgfxBackend.h"
 #include "cad/log/Log.h"
+#if defined(CAD_HAVE_LIBRHI)
+#include "librhi/LibrhiRenderer.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -30,10 +33,23 @@ kernel::Result<std::unique_ptr<IRenderer>> createBgfx(const RendererConfig& conf
     return std::unique_ptr<IRenderer>(std::move(backend));
 }
 
-// Highest priority first. bgfx is the only entry today; librhi goes above it (ADR 0012).
-constexpr std::array<RendererFactory, 1> kRenderers{{
-    {"bgfx", "bgfx", 10, nullptr, createBgfx},
-}};
+#if defined(CAD_HAVE_LIBRHI)
+kernel::Result<std::unique_ptr<IRenderer>> createLibrhi(const RendererConfig& config) {
+    auto renderer = std::make_unique<LibrhiRenderer>();
+    if (auto r = renderer->initialise(config); !r) return r.error();
+    return std::unique_ptr<IRenderer>(std::move(renderer));
+}
+#endif
+
+// Highest priority first. librhi goes ABOVE bgfx once it passes everything bgfx does; until then it
+// is below it, and reports itself unavailable besides (librhiAvailable), so nobody is handed a
+// renderer that draws less than the one they would otherwise get.
+constexpr std::array kRenderers{
+    RendererFactory{"bgfx", "bgfx", 10, nullptr, createBgfx},
+#if defined(CAD_HAVE_LIBRHI)
+    RendererFactory{"librhi", "librhi", 5, librhiAvailable, createLibrhi},
+#endif
+};
 
 }  // namespace
 
