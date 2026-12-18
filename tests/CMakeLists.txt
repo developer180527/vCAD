@@ -29,6 +29,13 @@ list(SORT CAD_ACCEPTANCE_SOURCES)   # deterministic link order, so a build is re
 # Compiled only where the Rust library exists, so it is removed from the discovered set and added
 # back below under its own condition.
 list(REMOVE_ITEM CAD_ACCEPTANCE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/acceptance/rust_boundary.cpp")
+# The image tests need imgdiff (cmake/CadImgdiff.cmake); without it they are left out, not broken.
+include(CadImgdiff)
+if(NOT CAD_HAVE_IMGDIFF)
+  list(REMOVE_ITEM CAD_ACCEPTANCE_SOURCES
+       "${CMAKE_CURRENT_SOURCE_DIR}/acceptance/renderer_conformance.cpp"
+       "${CMAKE_CURRENT_SOURCE_DIR}/acceptance/renderer_tolerance.cpp")
+endif()
 
 # An empty glob would produce a test binary with no tests in it, which passes. That is the exact
 # failure this whole arrangement exists to prevent, so it is an error rather than a warning: a
@@ -89,6 +96,13 @@ target_compile_definitions(cad_tests PRIVATE CAD_REPO_ROOT="${CMAKE_SOURCE_DIR}"
 # it a renderer would look beside the test binary, find nothing, and the test would skip as if there
 # were no GPU.
 target_compile_definitions(cad_tests PRIVATE CAD_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders")
+# Image comparison for the renderer conformance tests: goldens live in tests/goldens/, and what a
+# failure leaves for a person to look at goes in the BUILD folder, never the source tree.
+if(CAD_HAVE_IMGDIFF)
+  target_link_libraries(cad_tests PRIVATE imgdiff::imgdiff)
+  target_compile_definitions(cad_tests PRIVATE CAD_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/goldens"
+                                               CAD_ARTIFACT_DIR="${CMAKE_BINARY_DIR}/imgdiff-out")
+endif()
 cad_set_warnings(cad_tests)
 
 # The demo plugin is a loadable shared library, which iOS has no concept of for third-party code:

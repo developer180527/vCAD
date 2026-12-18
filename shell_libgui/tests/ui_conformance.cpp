@@ -14,6 +14,8 @@
 
 #include "cad/render/Renderer.h"
 
+#include "imgdiff/imgdiff.hpp"
+
 #include <libgui.h>
 
 #include <algorithm>
@@ -32,55 +34,31 @@ namespace gui = cad::shell_libgui::gui;
 
 namespace {
 
-/// Per channel, over every pixel of a scene: the mean of |vCAD - reference|, and the share of pixels
-/// whose worst channel is more than kPixelTolerance off. Anti-aliased edges are allowed to disagree a
-/// little, since bgfx filters in hardware and the reference by hand; a wrong primitive is not, and it
-/// moves both numbers. Set from measurement (18 Dec 2026, bgfx on Metal): every scene agrees to
-/// within 1 of 255 at 1x and 2x, mean at most 0.04, no pixel off. Dashes turned solid moved a 1x
-/// scene by under 1% of its pixels, so the share is 0.1%, not the 1% first guessed, which missed it.
-constexpr int kPixelTolerance = 24;
-constexpr double kMeanLimit = 0.25;      // in 0..255 units, averaged over RGBA
-constexpr double kOffShareLimit = 0.001; // 0.1% of pixels
+#if defined(CAD_ARTIFACT_DIR)
+constexpr const char* kArtifactDir = CAD_ARTIFACT_DIR;
+#else
+constexpr const char* kArtifactDir = "imgdiff-out";
+#endif
 
-/// Premultiplied, like the reference. vCAD's target holds what the pass wrote, which is premultiplied
-/// too, over an opaque clear: equal bytes mean equal pictures.
-struct Diff {
-    double mean = 0;
-    double offShare = 0;
-    int worst = 0;
-};
-
-Diff compare(const std::uint8_t* got, const std::uint8_t* want, std::size_t pixels) {
-    Diff d;
-    double sum = 0;
-    std::size_t off = 0;
-    for (std::size_t i = 0; i < pixels; ++i) {
-        int pixelWorst = 0;
-        for (std::size_t c = 0; c < 4; ++c) {
-            const int e = std::abs(int(got[i * 4 + c]) - int(want[i * 4 + c]));
-            sum += e;
-            pixelWorst = std::max(pixelWorst, e);
-        }
-        d.worst = std::max(d.worst, pixelWorst);
-        if (pixelWorst > kPixelTolerance) ++off;
-    }
-    d.mean = sum / double(pixels * 4);
-    d.offShare = double(off) / double(pixels);
-    return d;
-}
-
-void writePpm(const std::string& path, const std::uint8_t* rgba, std::uint32_t w, std::uint32_t h) {
-    if (FILE* f = std::fopen(path.c_str(), "wb")) {
-        std::fprintf(f, "P6\n%u %u\n255\n", w, h);
-        for (std::size_t i = 0; i < std::size_t(w) * h; ++i) std::fwrite(rgba + i * 4, 1, 3, f);
-        std::fclose(f);
-    }
+/// What vCAD's port may differ from libgui's reference by. Measured 18 Dec 2026 on bgfx/Metal: every
+/// scene agrees to within one 8-bit step, MAE at most 0.04 steps, no pixel beyond 2 steps -- bgfx filters
+/// glyphs and images in hardware, the reference by hand. So the limits are tight, and each catches
+/// a different way a port goes wrong:
+inline ImgdiffOptions uiTolerance() {
+    ImgdiffOptions o = imgdiff::defaults();
+    o.pixel_threshold = 8.0 / 255;     // a channel more than 8 steps off "differs"
+    o.max_different_fraction = 0.001;  // 0.1% of pixels: turning dashes solid moves ~1% at 1x
+    o.max_mae = 0.5 / 255;             // half a step on average
+    o.min_psnr = 40;                   // the port measures 60+
+    o.min_ssim = 0.995;
+    o.max_solid_region_pixels = 0;     // no solid area may differ at all: a missing glyph is one
+    return o;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    // Optional: a folder to write each scene's two images into, for a person to look at.
+    // Optional: a folder to write every scene's images and report into, for a person to look at.
     const char* dump = argc > 1 ? argv[1] : std::getenv("VCAD_UI_CONFORMANCE_DUMP");
 
 #if defined(CAD_SHADER_DIR)
@@ -143,17 +121,21 @@ int main(int argc, char** argv) {
                 ++failed;
                 continue;
             }
-            const Diff d = compare(got.value().data(), want, std::size_t(rw) * rh);
+            const auto exp = imgdiff::Image::fromU8(want, rw, rh, 4);
+            const auto act = imgdiff::Image::fromU8(got.value().data(), rw, rh, 4);
+            const ImgdiffResult r = imgdiff::compare(exp, act, uiTolerance());
             ++compared;
-            const bool bad = d.mean > kMeanLimit || d.offShare > kOffShareLimit;
-            failed += bad ? 1 : 0;
-            std::printf("%s %-28s @%gx  %4ux%-4u mean %5.2f  off %5.2f%%  worst %3d\n", bad ? "FAIL" : "ok  ",
-                        name.c_str(), double(scale), rw, rh, d.mean, d.offShare * 100.0, d.worst);
-            if (dump != nullptr) {
-                const std::string base = std::string(dump) + "/" + name + "@" + std::to_string(int(scale));
-                writePpm(base + "-vcad.ppm", got.value().data(), rw, rh);
-                writePpm(base + "-reference.ppm", want, rw, rh);
-            }
+            failed += r.passed ? 0 : 1;
+            std::printf("%s %-16s @%gx %4ux%-4u MAE %6.4f  RMSE %6.4f  max %3.0f/255  PSNR %6s  SSIM %.5f  differ %5.2f%%  solid %llu\n",
+                        r.passed ? "ok  " : "FAIL", name.c_str(), double(scale), rw, rh, r.mae * 255, r.rmse * 255,
+                        r.max_abs_error * 255, std::isinf(r.psnr) ? "inf" : std::to_string(int(r.psnr)).c_str(),
+                        r.ssim, r.different_fraction * 100, (unsigned long long)r.largest_solid_region_pixels);
+            if (!r.passed) std::printf("     %s\n", r.reason);
+            // A failure leaves what a person needs to see it; a folder given on the command line gets
+            // every scene, passing or not.
+            const std::string scene = name + "@" + std::to_string(int(scale)) + "x";
+            if (!r.passed) imgdiff_write_artifacts(exp.raw(), act.raw(), &r, kArtifactDir, scene.c_str());
+            if (dump != nullptr) imgdiff_write_artifacts(exp.raw(), act.raw(), &r, dump, scene.c_str());
         }
     }
     std::printf("\nrenderer '%s': %d compared, %d differ, %d skipped (need input)\n", rid.c_str(), compared,

@@ -53,6 +53,10 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 
 ## Known gaps
 
+- **Image tests use imgdiff**, the user's own library at `~/Developer/imgdiff` (not yet published).
+  vCAD finds it beside the checkout or at `CAD_IMGDIFF_DIR`; without it the image tests are left out,
+  said at configure. Goldens: `tests/goldens/`; update with `IMGDIFF_BLESS=1` after looking at the
+  candidate in `build/imgdiff-out/`. When it is published, pin it like libgui.
 - GPU tests skip on CI, which has no GPU, and run on a developer's Mac: `[gpu]` in `build/`
   (`frame_order.cpp`, `renderer_conformance.cpp`) and `ui_conformance` in `build-libgui/`.
   `vcad_ui_conformance <folder>` writes each scene's two images there, for a person to compare.

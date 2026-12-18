@@ -248,6 +248,21 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
      libgui. Measured on bgfx/Metal, 18 Dec 2026: all 20 agree to within 1 of 255, so the limits are
      tight (mean 0.25, 0.1% of pixels beyond 24). Breaking the shader's triangle branch, or turning
      dashes solid, fails exactly the scenes that use them, at both scales.
+   - **Image comparison is now its own library, imgdiff** (`~/Developer/imgdiff`, MIT OR Apache-2.0,
+     C++ core and C ABI, for any project): MAE, RMSE, max error and where, PSNR, SSIM, differing pixels,
+     their regions, and SOLID regions (what survives erosion), NaN/Inf, per channel; PNG for 8-bit,
+     EXR and PFM for HDR and anything outside 0..1; goldens with bless (`IMGDIFF_BLESS=1`, refused
+     when `CI` is set) and, on failure, expected/actual/heat-map/side-by-side/JSON in the build folder.
+   - **Goldens after all.** The scene test now also checks `tests/goldens/renderer/box.png` and
+     `box-selected.png` (about 4 KB each), blessed from bgfx after looking at them.
+   - **The tolerance is measured, and tested.** `tests/acceptance/RenderTolerance.h` holds it;
+     `renderer_tolerance.cpp` proves on the goldens, with no GPU, that it passes what a correct
+     second renderer produces (a half-pixel shift: SSIM 0.978; noise; a 6-step shading drift) and
+     fails what a broken one does (a whole-pixel offset: SSIM 0.933; a mirror; a recolour; a 10x10
+     hole, caught only by the solid region, 64 pixels; a 6-pixel move). The region-size limit first
+     tried failed a whole-pixel shift for the wrong reason, one long thin edge line, and would have
+     failed a correct renderer on any scene with long edges: hence solid regions, eroded twice
+     because the selection outline is about 3 px wide.
 7. The two guards.
 8. The fallback chain and the start-up marker, tested with a renderer built to fail.
 

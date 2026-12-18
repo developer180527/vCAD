@@ -28,6 +28,7 @@ INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
 # Forbidden include prefixes per layer directory.
 FORBIDDEN: dict[str, list[str]] = {
     "core": [
+        "imgdiff",      # image comparison is for tests, not the product
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",            # Qt: QtCore/, QWidget, QString...
         "bgfx/", "bx/", "Diligent",
@@ -37,11 +38,13 @@ FORBIDDEN: dict[str, list[str]] = {
         "cad/render/", "cad/app/", "cad/shell",
     ],
     "render": [
+        "imgdiff",      # image comparison is for tests, not the product
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
         "cad/app/", "cad/shell",
     ],
     "app": [
+        "imgdiff",      # image comparison is for tests, not the product
         "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
@@ -51,6 +54,7 @@ FORBIDDEN: dict[str, list[str]] = {
     # The C facade over core + render. May use both; may not reach a UI toolkit or the RHI,
     # because everything it exposes has to be callable from Swift and from a plugin.
     "abi": [
+        "imgdiff",      # image comparison is for tests, not the product
         "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
@@ -67,6 +71,7 @@ FORBIDDEN: dict[str, list[str]] = {
     # whole purpose -- and may not reach UP into the application or a shell, which is what would
     # make it unusable by the C session it exists to serve.
     "runtime": [
+        "imgdiff",      # image comparison is for tests, not the product
         "cad/render/Bgfx",   # a renderer is reached through cad/render/Renderer.h (ADR 0012)
         "libgui",       # the interface library belongs to shell_libgui alone
         "Q",
