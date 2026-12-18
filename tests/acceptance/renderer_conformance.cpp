@@ -92,12 +92,6 @@ void checkGolden(const imgdiff::Image& img, const std::string& name, const std::
     }
 }
 
-/// The renderers' images, for the cross-renderer comparison.
-std::map<std::string, std::map<std::string, imgdiff::Image>>& byRenderer() {
-    static std::map<std::string, std::map<std::string, imgdiff::Image>> images;
-    return images;
-}
-
 /// Brings up `id` offscreen with one box in view, or SKIPs saying why. Background is kBg.
 cad::document::ObjectId setUp(Controller& app, const std::string& id) {
     render::setShaderDirectory(CAD_SHADER_DIR);
@@ -171,7 +165,6 @@ TEST_CASE("every renderer draws the scene it is given", "[render][gpu][conforman
         CHECK(change.different_fraction > 0.05);
         CHECK(isBackground(selected, 0, 0));   // the highlight is the part's, not the frame's
         checkGolden(selected, "box-selected", id);
-        byRenderer()[id].insert_or_assign("box-selected", selected);
 
         app.clearSelection();
         const auto cleared = capture(app);
@@ -182,21 +175,41 @@ TEST_CASE("every renderer draws the scene it is given", "[render][gpu][conforman
         CHECK(back.passed);   // the same renderer, the same scene: identical
     }
 
-    byRenderer()[id].insert_or_assign("box", plain);
 }
 
 TEST_CASE("renderers agree with each other", "[render][gpu][conformance]") {
-    const auto& images = byRenderer();
-    if (images.size() < 2) {
-        SKIP(images.size() << " renderer(s) drew the scenes in this run; agreement needs two");
+    // Every renderer that starts here draws both scenes IN THIS TEST. They used to be collected by
+    // the test above, which only works when both run in one process -- and ctest runs each test
+    // case in its own, so under ctest this always skipped and never compared anything.
+    std::map<std::string, std::map<std::string, imgdiff::Image>> images;
+    std::string cannot;
+    for (const auto& f : render::renderers()) {
+        render::setShaderDirectory(CAD_SHADER_DIR);
+        Controller app;
+        app.setPreferredRenderer(f.id);
+        if (auto r = app.attachRenderer(kW, kH); !r) {
+            cannot += std::string(f.id) + ": " + r.error().message + "; ";
+            continue;
+        }
+        app.setViewportBackground(kBg[0], kBg[1], kBg[2]);
+        for (const auto& c : app.commands())
+            if (c.id == "feature.box") c.invoke();
+        app.refresh();
+        REQUIRE(app.selection().size() == 1);
+        const auto box = app.selection().front();
+        app.clearSelection();
+        app.fitView();
+        images[f.id].insert_or_assign("box", capture(app));
+        app.select(box, false);
+        images[f.id].insert_or_assign("box-selected", capture(app));
     }
+    if (images.size() < 2)
+        SKIP(images.size() << " renderer(s) could start here; agreement needs two (" << cannot << ")");
     const auto& [firstId, first] = *images.begin();
     for (const auto& [id, scenes] : images) {
         if (id == firstId) continue;
         for (const auto& [scene, img] : scenes) {
-            const auto it = first.find(scene);
-            if (it == first.end()) continue;
-            const auto r = imgdiff::compare(it->second, img, sceneTolerance());
+            const auto r = imgdiff::compare(first.at(scene), img, sceneTolerance());
             INFO(firstId << " against " << id << ", " << scene << ": " << imgdiff::describe(r));
             CHECK(r.passed);
         }
@@ -222,6 +235,12 @@ TEST_CASE("librhi, while it is built, draws the goldens", "[render][gpu][conform
     checkGolden(plain, "box", "librhi");
     app.select(box, false);
     checkGolden(capture(app), "box-selected", "librhi");
+    // The centre is the part, a corner is nothing.
+    app.clearSelection();
+    const auto centre = app.pickAt(kW / 2, kH / 2);
+    REQUIRE(centre.hit);
+    CHECK(centre.object == box);
+    CHECK_FALSE(app.pickAt(1, 1).hit);
     // Every draw above was accepted by librhi's validation.
     CHECK(app.renderer()->info().validationErrors == 0);
 #if defined(_WIN32)
@@ -229,4 +248,65 @@ TEST_CASE("librhi, while it is built, draws the goldens", "[render][gpu][conform
 #else
     unsetenv("CAD_LIBRHI_INCOMPLETE");
 #endif
+}
+
+/// What librhi picks, against what bgfx picks, over the same scene: points across the whole frame,
+/// and finger-sized apertures, including on the part's outline where faces and edges meet. Both run
+/// here, in one process, so this compares under ctest too.
+TEST_CASE("librhi picks what bgfx picks", "[render][gpu][librhi]") {
+    const auto all = render::renderers();
+    if (std::none_of(all.begin(), all.end(), [](const auto& f) { return std::string(f.id) == "librhi"; }))
+        SKIP("this build has no librhi renderer");
+#if defined(_WIN32)
+    _putenv_s("CAD_LIBRHI_INCOMPLETE", "1");
+#else
+    setenv("CAD_LIBRHI_INCOMPLETE", "1", 1);
+#endif
+    struct Picks {
+        std::vector<std::pair<bool, std::uint32_t>> points;          // hit, slot
+        std::vector<std::vector<std::uint32_t>> apertures;           // slots, best first
+    };
+    // Apertures at the centre, in a corner, and across the part's outline.
+    const std::uint32_t spots[][2] = {{kW / 2, kH / 2}, {4, 4}, {kW / 2, kH / 4}, {kW / 4, kH / 2},
+                                      {kW * 3 / 4, kH / 2}, {kW / 2, kH * 3 / 4}};
+    const auto pickAll = [&](const std::string& id) {
+        Controller app;
+        setUp(app, id);
+        Picks out;
+        for (std::uint32_t y = 2; y < kH; y += 12)
+            for (std::uint32_t x = 2; x < kW; x += 12) {
+                const auto p = app.pickAt(x, y);
+                out.points.emplace_back(p.hit, p.hit ? p.slot : 0);
+            }
+        for (const auto& at : spots) {
+            std::vector<std::uint32_t> slots;
+            for (const auto& c : app.candidatesAt(at[0], at[1], 12)) slots.push_back(c.slot);
+            out.apertures.push_back(std::move(slots));
+        }
+        CHECK(app.renderer()->info().validationErrors == 0);
+        return out;
+    };
+    const Picks bgfx = pickAll("bgfx");
+    const Picks librhi = pickAll("librhi");
+#if defined(_WIN32)
+    _putenv_s("CAD_LIBRHI_INCOMPLETE", "");
+#else
+    unsetenv("CAD_LIBRHI_INCOMPLETE");
+#endif
+
+    REQUIRE(bgfx.points.size() == librhi.points.size());
+    std::size_t hits = 0, differ = 0;
+    for (std::size_t i = 0; i < bgfx.points.size(); ++i) {
+        hits += bgfx.points[i].first;
+        differ += bgfx.points[i] != librhi.points[i];
+    }
+    INFO(hits << " of " << bgfx.points.size() << " points hit the part on bgfx; " << differ << " differ on librhi");
+    CHECK(hits > 20);   // the grid really crosses the part, or agreement means nothing
+    CHECK(differ == 0);
+    for (std::size_t i = 0; i < std::size(spots); ++i) {
+        INFO("aperture at (" << spots[i][0] << ", " << spots[i][1] << ")");
+        CHECK(librhi.apertures[i] == bgfx.apertures[i]);
+    }
+    // Faces AND edges reached the id buffer: some aperture found more than one kind of element.
+    CHECK(std::any_of(bgfx.apertures.begin(), bgfx.apertures.end(), [](const auto& a) { return a.size() > 1; }));
 }

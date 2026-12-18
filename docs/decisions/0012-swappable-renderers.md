@@ -325,7 +325,17 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    `CAD_LIBRHI_INCOMPLETE=1` until it is offered. **Not checked by any picture yet:** the
    section plane, translucent and on-top batches, the sketch overlay; Metal only (SPIR-V and DXIL
    are not built).
-3. Picking: the id pass, and point, rectangle and aperture picks.
+3. ✅ Picking: the id pass draws faces then edges (`LessEqual`, depth written, so an edge on its
+   face wins) into an R32Uint target -- an integer, where bgfx packs RGBA8 -- and only the picked
+   rectangle is copied back. Point, rectangle and aperture follow the bgfx picker's rules.
+   `renderer_conformance.cpp` now passes whole with `CAD_LIBRHI_INCOMPLETE=1`, and "librhi picks
+   what bgfx picks" compares 540 points across the frame (134 on the part) and six finger-sized
+   apertures, faces and edges together: **no difference**. Taking the edges out of the id pass, or
+   the +1 off the id, fails it (red-checked). **Changed alongside:** "renderers agree with each
+   other" collected its images from the test before it, so under ctest -- one process per test --
+   it always skipped; it now draws every renderer's scenes itself. **Not checked:** a rectangle pick
+   through `Controller`, which exposes none (the picker's `pickRect` shares `readIds` with the
+   others).
 4. Presenting: a swapchain on the CAMetalLayer (`MetalSurface`), frames in flight, and the scene
    in a texture for shell_libgui.
 5. The interface pass, in the instanced form librhi can take, held to libgui's reference.

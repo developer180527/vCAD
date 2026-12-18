@@ -169,3 +169,15 @@ float4 vcad_edge_fs(VOut i) : SV_Target
     // An edge takes the tint outright: a thin line mixed at 55% is barely visible (fs_edge.sc).
     return float4(kind == 0 ? colour : highlightTint(kind), 1.0);
 }
+
+// ── picking ───────────────────────────────────────────────────────────────────────────────────────
+
+// The element slot + 1 (0: nothing here), into a single-sample R32Uint target, behind either vertex
+// shader above. An integer target, where bgfx packs the id into RGBA8 bytes; and single-sample,
+// because a resolved id is an average that names an element nobody pointed at.
+[shader("fragment")]
+uint vcad_pick_fs(VOut i) : SV_Target
+{
+    clipSection(i.world);   // what the section has cut away cannot be picked
+    return i.slot + 1;
+}

@@ -258,6 +258,10 @@ struct LibrhiRenderer::Impl {
     // cleared to 1), set explicitly: librhi's default is reversed-Z, and vCAD's camera is not.
     std::vector<std::byte> shaderBytes;
     rhi::PipelineHandle shaded[2][2], edges[2];
+    // The id pass: the same geometry into an R32Uint target (vcad_pick_fs).
+    rhi::PipelineHandle pickShaded[2][2], pickEdges[2];
+    rhi::TextureHandle ids;
+    rhi::BufferHandle idReadback;
     rhi::BufferHandle frameBuffer;
     rhi::BufferHandle highlightBuffer;
     std::uint64_t highlightCapacity = 0;
@@ -283,6 +287,15 @@ struct LibrhiRenderer::Impl {
                                         .usage = rhi::TextureUsage_DepthStencil, .debugName = "vcad scene depth"});
         if (!d) return fromRhi("create the scene's depth target", d.error());
         depth = *d;
+        auto t = device->createTexture({.format = rhi::Format::R32Uint, .width = width, .height = height,
+                                        .usage = rhi::TextureUsage_RenderTarget, .debugName = "vcad pick ids"});
+        if (!t) return fromRhi("create the pick target", t.error());
+        ids = *t;
+        auto ir = device->createBuffer({.size = std::uint64_t(alignedPitch(width)) * height,
+                                        .usage = rhi::BufferUsage_CopyDst, .memory = rhi::MemoryKind::Readback,
+                                        .debugName = "vcad pick readback"});
+        if (!ir) return fromRhi("create the pick readback buffer", ir.error());
+        idReadback = *ir;
         auto r = device->createBuffer({.size = std::uint64_t(alignedPitch(width)) * height,
                                        .usage = rhi::BufferUsage_CopyDst, .memory = rhi::MemoryKind::Readback,
                                        .debugName = "vcad capture"});
@@ -297,6 +310,10 @@ struct LibrhiRenderer::Impl {
         if (colour.valid()) device->destroy(colour);
         if (depth.valid()) device->destroy(depth);
         if (readback.valid()) device->destroy(readback);
+        if (ids.valid()) device->destroy(ids);
+        if (idReadback.valid()) device->destroy(idReadback);
+        ids = {};
+        idReadback = {};
         colour = {};
         depth = {};
         readback = {};
@@ -320,42 +337,61 @@ struct LibrhiRenderer::Impl {
         shaderBytes.resize(raw.size());
         std::memcpy(shaderBytes.data(), raw.data(), raw.size());
 
-        for (int blended = 0; blended < 2; ++blended)
-            for (int onTop = 0; onTop < 2; ++onTop) {
-                rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_shaded_vs"},
-                                            .fragment = {shaderBytes, "vcad_shaded_fs"},
-                                            .colorCount = 1,
-                                            .depthFormat = rhi::Format::D32Float,
-                                            // No culling: imported CAD mixes windings, and both
-                                            // sides are lit (BgfxBackend's submitBatches).
-                                            .cull = rhi::CullMode::None,
-                                            .blend = blended ? rhi::BlendMode::Alpha : rhi::BlendMode::Opaque,
-                                            // Translucent: blends and writes no depth.
-                                            .disableDepthWrite = blended != 0,
-                                            .debugName = "vcad shaded"};
-                d.colorFormats[0] = rhi::Format::RGBA8Unorm;
-                d.depthCompare = onTop ? rhi::CompareOp::Always : rhi::CompareOp::Less;
-                auto made = device->createGraphicsPipeline(d);
-                if (!made) return fromRhi("build the shaded pipeline", made.error());
-                shaded[blended][onTop] = *made;
-            }
-        for (int onTop = 0; onTop < 2; ++onTop) {
+        // The scene and the id pass are the same geometry under the same depth rules; only the
+        // fragment shader and the target's format differ.
+        const auto faces = [&](const char* fragment, rhi::Format format, bool blended, bool onTop)
+            -> rhi::Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_shaded_vs"},
+                                        .fragment = {shaderBytes, fragment},
+                                        .colorCount = 1,
+                                        .depthFormat = rhi::Format::D32Float,
+                                        // No culling: imported CAD mixes windings, and both sides are
+                                        // lit (BgfxBackend's submitBatches).
+                                        .cull = rhi::CullMode::None,
+                                        // Translucent: blends and writes no depth. Never blended into
+                                        // the id target, where an average is no id at all.
+                                        .blend = blended && format != rhi::Format::R32Uint ? rhi::BlendMode::Alpha
+                                                                                           : rhi::BlendMode::Opaque,
+                                        .disableDepthWrite = blended,
+                                        .debugName = "vcad faces"};
+            d.colorFormats[0] = format;
+            d.depthCompare = onTop ? rhi::CompareOp::Always : rhi::CompareOp::Less;
+            return device->createGraphicsPipeline(d);
+        };
+        const auto lines = [&](const char* fragment, rhi::Format format, bool onTop, bool writeDepth)
+            -> rhi::Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_edge_vs"},
-                                        .fragment = {shaderBytes, "vcad_edge_fs"},
+                                        .fragment = {shaderBytes, fragment},
                                         .colorCount = 1,
                                         .depthFormat = rhi::Format::D32Float,
                                         .cull = rhi::CullMode::None,
-                                        // Edges must not occlude each other, and depth written from
-                                        // a biased primitive corrupts what is drawn after.
-                                        .disableDepthWrite = true,
+                                        // On screen, edges must not occlude each other, and depth
+                                        // written from a biased primitive corrupts what is drawn
+                                        // after. The id pass writes it, so an edge on its face wins.
+                                        .disableDepthWrite = !writeDepth,
                                         .debugName = "vcad edges"};
-            d.colorFormats[0] = rhi::Format::RGBA8Unorm;
-            d.topology = rhi::Topology::LineList;   // a line list: a strip would join unrelated edges
+            d.colorFormats[0] = format;
+            d.topology = rhi::Topology::LineList;   // a list: a strip would join unrelated edges
             // On top: the sketch being edited lies on, or inside, the body it is drawn on.
             d.depthCompare = onTop ? rhi::CompareOp::Always : rhi::CompareOp::LessEqual;
-            auto made = device->createGraphicsPipeline(d);
+            return device->createGraphicsPipeline(d);
+        };
+        for (int blended = 0; blended < 2; ++blended)
+            for (int onTop = 0; onTop < 2; ++onTop) {
+                auto made = faces("vcad_shaded_fs", rhi::Format::RGBA8Unorm, blended, onTop);
+                if (!made) return fromRhi("build the shaded pipeline", made.error());
+                shaded[blended][onTop] = *made;
+                auto pick = faces("vcad_pick_fs", rhi::Format::R32Uint, blended, onTop);
+                if (!pick) return fromRhi("build the pick pipeline", pick.error());
+                pickShaded[blended][onTop] = *pick;
+            }
+        for (int onTop = 0; onTop < 2; ++onTop) {
+            auto made = lines("vcad_edge_fs", rhi::Format::RGBA8Unorm, onTop, false);
             if (!made) return fromRhi("build the edge pipeline", made.error());
             edges[onTop] = *made;
+            auto pick = lines("vcad_pick_fs", rhi::Format::R32Uint, onTop, true);
+            if (!pick) return fromRhi("build the edge pick pipeline", pick.error());
+            pickEdges[onTop] = *pick;
         }
         auto fb = device->createBuffer({.size = sizeof(FrameWords), .usage = rhi::BufferUsage_Storage,
                                         .memory = rhi::MemoryKind::Upload, .debugName = "vcad frame"});
@@ -365,11 +401,13 @@ struct LibrhiRenderer::Impl {
     }
 
     void releasePipelines() {
-        for (auto& row : shaded)
-            for (auto& p : row)
+        for (auto* set : {&shaded, &pickShaded})
+            for (auto& row : *set)
+                for (auto& p : row)
+                    if (p.valid()) device->destroy(p), p = {};
+        for (auto* set : {&edges, &pickEdges})
+            for (auto& p : *set)
                 if (p.valid()) device->destroy(p), p = {};
-        for (auto& p : edges)
-            if (p.valid()) device->destroy(p), p = {};
         if (frameBuffer.valid()) device->destroy(frameBuffer), frameBuffer = {};
         if (highlightBuffer.valid()) device->destroy(highlightBuffer), highlightBuffer = {};
     }
@@ -403,7 +441,7 @@ struct LibrhiRenderer::Impl {
         return static_cast<std::uint32_t>(highlights.size());
     }
 
-    void drawBatches(const SceneFrame& frame) {
+    void drawBatches(const SceneFrame& frame, bool pick = false) {
         for (const Batch& batch : frame.batches) {
             if (batch.indexCount == 0 || batch.instances == BufferId::None) continue;
             const rhi::BufferHandle vb = resources->buffer(batch.vertices), ib = resources->buffer(batch.indices),
@@ -412,7 +450,7 @@ struct LibrhiRenderer::Impl {
                 ++stats.skippedBatches;   // geometry the scene thinks is visible, counted
                 continue;
             }
-            open->setPipeline(shaded[batch.blended ? 1 : 0][batch.onTop ? 1 : 0]);
+            open->setPipeline((pick ? pickShaded : shaded)[batch.blended ? 1 : 0][batch.onTop ? 1 : 0]);
             open->setIndexBuffer(ib, 0, rhi::IndexType::Uint32);
             open->setUserConstants(DrawWords{frameBuffer.index, vb.index, inst.index, 0});
             for (const DrawRange& range : batch.ranges) {
@@ -426,7 +464,7 @@ struct LibrhiRenderer::Impl {
         }
     }
 
-    void drawEdges(const SceneFrame& frame, float offsetX, float offsetY, bool highlightOnly) {
+    void drawEdges(const SceneFrame& frame, float offsetX, float offsetY, bool highlightOnly, bool pick = false) {
         for (const EdgeBatch& batch : frame.edgeBatches) {
             if (batch.vertexCount == 0 || batch.instances == BufferId::None) continue;
             const rhi::BufferHandle vb = resources->buffer(batch.vertices), inst = resources->buffer(batch.instances);
@@ -436,7 +474,7 @@ struct LibrhiRenderer::Impl {
             }
             const std::uint32_t rgba = std::uint32_t(batch.colour[0]) | std::uint32_t(batch.colour[1]) << 8 |
                                        std::uint32_t(batch.colour[2]) << 16 | 0xFF000000u;
-            open->setPipeline(edges[batch.onTop ? 1 : 0]);
+            open->setPipeline((pick ? pickEdges : edges)[batch.onTop ? 1 : 0]);
             open->setUserConstants(
                 DrawWords{frameBuffer.index, vb.index, inst.index, rgba, offsetX, offsetY, highlightOnly ? 1u : 0u});
             for (const DrawRange& range : batch.ranges) {
@@ -446,6 +484,27 @@ struct LibrhiRenderer::Impl {
                 stats.lines += (batch.vertexCount / 2) * range.instanceCount;
             }
         }
+    }
+
+    /// What every draw of a frame shares. Written before the list is submitted, and the previous frame
+    /// has been waited for, so the GPU never reads it half-written.
+    void writeFrameWords(const SceneFrame& frame) {
+        FrameWords fw{};
+        viewProjRows(frame.camera, fw.viewProj);
+        if (!frame.sections.empty()) {
+            const SectionPlane& plane = frame.sections.front();
+            fw.section[0] = plane.normal[0];
+            fw.section[1] = plane.normal[1];
+            fw.section[2] = plane.normal[2];
+            fw.section[3] = plane.offset;
+        }
+        fw.ambient = config.ambient;
+        fw.edgeBias = config.edgeDepthBias;
+        fw.width = float(width);
+        fw.height = float(height);
+        fw.highlightCount = syncHighlights(frame.highlights);
+        fw.highlights = fw.highlightCount != 0 ? highlightBuffer.index : 0;
+        std::memcpy(device->mappedPointer(frameBuffer), &fw, sizeof fw);
     }
 
     void submit(const SceneFrame& frame) {
@@ -464,24 +523,7 @@ struct LibrhiRenderer::Impl {
         pass.colors[0] = {.texture = colour, .clear = true};
         std::copy(std::begin(frame.background), std::end(frame.background), pass.colors[0].clearColor);
         stats = {};
-        // What every draw of the frame shares. Written before the list is submitted, and the previous
-        // frame has been waited for, so the GPU never reads it half-written.
-        FrameWords fw{};
-        viewProjRows(frame.camera, fw.viewProj);
-        if (!frame.sections.empty()) {
-            const SectionPlane& plane = frame.sections.front();
-            fw.section[0] = plane.normal[0];
-            fw.section[1] = plane.normal[1];
-            fw.section[2] = plane.normal[2];
-            fw.section[3] = plane.offset;
-        }
-        fw.ambient = config.ambient;
-        fw.edgeBias = config.edgeDepthBias;
-        fw.width = float(width);
-        fw.height = float(height);
-        fw.highlightCount = syncHighlights(frame.highlights);
-        fw.highlights = fw.highlightCount != 0 ? highlightBuffer.index : 0;
-        std::memcpy(device->mappedPointer(frameBuffer), &fw, sizeof fw);
+        writeFrameWords(frame);
 
         open->beginRendering(pass);
         open->setViewport({.x = 0, .y = 0, .width = float(width), .height = float(height)});
@@ -499,6 +541,61 @@ struct LibrhiRenderer::Impl {
         }
         open->endRendering();
         frameOpen = true;
+    }
+
+    /// The ids under a rectangle of the viewport, clipped to it: row-major, dense, 0 where nothing is.
+    /// Every early return is said out loud -- an empty answer is indistinguishable from "nothing is
+    /// there", which is how GPU picking was once broken with nobody noticing (BgfxPicker::readIds).
+    void readIds(const SceneFrame& frame, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                 std::vector<std::uint32_t>& out) {
+        out.clear();
+        if (!device || !ids.valid()) {
+            CAD_WARN(cad::log::Category::Render) << "pick: the librhi renderer is not running";
+            return;
+        }
+        if (frameOpen) {
+            // Before the pass is recorded: its draws would otherwise land beside the caller's frame.
+            CAD_WARN(cad::log::Category::Render) << "pick refused: a frame is open (submit without present)";
+            return;
+        }
+        if (x >= width || y >= height || w == 0 || h == 0) return;
+        w = std::min(w, width - x);
+        h = std::min(h, height - y);
+
+        writeFrameWords(frame);
+        open = device->beginCommandList(rhi::QueueType::Graphics);
+        if (!open) {
+            CAD_WARN(cad::log::Category::Render) << "pick: the command list was refused";
+            return;
+        }
+        open->transition(rhi::Transition{.texture = ids, .layout = rhi::Layout::ColorTarget, .discard = true});
+        rhi::RenderingDesc pass{.colorCount = 1, .depth = depth, .clearDepth = true, .clearDepthValue = 1.0f,
+                                .width = width, .height = height};
+        pass.colors[0] = {.texture = ids, .clear = true};   // 0: nothing here
+        open->beginRendering(pass);
+        open->setViewport({.x = 0, .y = 0, .width = float(width), .height = float(height)});
+        open->setScissor(0, 0, width, height);
+        const IFrameSink::Stats kept = stats;   // the pick is not the frame the stats describe
+        drawBatches(frame, true);
+        // Edges too, after the faces with LessEqual and depth written, so an edge lying on its face
+        // wins the pixel: without them an edge could never be picked (BgfxPicker::readIds).
+        drawEdges(frame, 0, 0, false, true);
+        stats = kept;
+        open->endRendering();
+        // Only the rectangle comes back.
+        open->transition(rhi::Transition{.texture = ids, .layout = rhi::Layout::CopySrc});
+        const std::uint32_t pitch = alignedPitch(w);
+        open->copyTextureToBuffer(idReadback, 0, pitch, ids, rhi::TextureRegion{.x = x, .y = y, .width = w, .height = h});
+        const rhi::TimelineValue v = device->submit(rhi::QueueType::Graphics, open);
+        open = {};
+        if (auto r = device->wait(rhi::QueueType::Graphics, v); !r) {
+            CAD_WARN(cad::log::Category::Render) << "pick: reading the ids back failed: " << std::string_view(r.error().message);
+            return;
+        }
+        const auto* src = static_cast<const std::uint8_t*>(device->mappedPointer(idReadback));
+        out.resize(std::size_t(w) * h);
+        for (std::uint32_t row = 0; row < h; ++row)
+            std::memcpy(out.data() + std::size_t(row) * w, src + std::size_t(row) * pitch, std::size_t(w) * 4);
     }
 
     void present() {
@@ -530,19 +627,76 @@ private:
     LibrhiRenderer::Impl& impl_;
 };
 
-/// Phase 3. Until then every pick misses, which is what an empty scene would answer -- and the
-/// renderer is not offered to anyone until it picks (librhiAvailable).
+/// Picking, the bgfx picker's rules over librhi's id pass (Impl::readIds).
 class LibrhiPicker final : public IPicker {
 public:
-    Hit pick(const SceneFrame&, std::uint32_t, std::uint32_t) override { return {}; }
-    void pickRect(const SceneFrame&, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-                  std::vector<std::uint32_t>& out) override {
-        out.clear();
+    explicit LibrhiPicker(LibrhiRenderer::Impl& impl) : impl_(impl) {}
+
+    Hit pick(const SceneFrame& frame, std::uint32_t x, std::uint32_t y) override {
+        std::vector<std::uint32_t> hits;
+        impl_.readIds(frame, x, y, 1, 1, hits);
+        Hit hit;
+        if (!hits.empty() && hits.front() != 0) {
+            hit.element = hits.front() - 1;   // 0 means "nothing here"
+            hit.valid = true;
+        }
+        return hit;
     }
-    void pickAperture(const SceneFrame&, std::uint32_t, std::uint32_t, std::uint32_t,
+
+    void pickRect(const SceneFrame& frame, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h,
+                  std::vector<std::uint32_t>& out) override {
+        std::vector<std::uint32_t> found;
+        impl_.readIds(frame, x, y, w, h, found);
+        out.clear();
+        for (const std::uint32_t id : found)
+            if (id != 0) out.push_back(id - 1);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+    }
+
+    void pickAperture(const SceneFrame& frame, std::uint32_t x, std::uint32_t y, std::uint32_t radius,
                       std::vector<ApertureHit>& out) override {
         out.clear();
+        const std::uint32_t vw = impl_.width, vh = impl_.height;
+        if (vw == 0 || vh == 0 || x >= vw || y >= vh) return;
+        // Clamped at the edges rather than shifted, so the offsets below are from the point touched.
+        const std::uint32_t x0 = x > radius ? x - radius : 0, y0 = y > radius ? y - radius : 0;
+        const std::uint32_t x1 = std::min(x + radius, vw - 1), y1 = std::min(y + radius, vh - 1);
+        const std::uint32_t w = x1 - x0 + 1, h = y1 - y0 + 1;
+        std::vector<std::uint32_t> found;
+        impl_.readIds(frame, x0, y0, w, h, found);
+        if (found.size() != std::size_t(w) * h) return;
+        // The NEAREST pixel of each element, inside a ROUND aperture (BgfxPicker::pickAperture).
+        std::vector<std::uint64_t> best;
+        for (std::uint32_t row = 0; row < h; ++row)
+            for (std::uint32_t col = 0; col < w; ++col) {
+                const std::uint32_t id = found[std::size_t(row) * w + col];
+                if (id == 0) continue;
+                const std::int32_t dx = std::int32_t(x0 + col) - std::int32_t(x);
+                const std::int32_t dy = std::int32_t(y0 + row) - std::int32_t(y);
+                const std::uint64_t d2 = std::uint64_t(std::int64_t(dx) * dx + std::int64_t(dy) * dy);
+                if (d2 > std::uint64_t(radius) * radius) continue;
+                const std::uint32_t element = id - 1;
+                bool seen = false;
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    if (out[i].element != element) continue;
+                    seen = true;
+                    if (d2 < best[i]) {
+                        best[i] = d2;
+                        out[i].dx = dx;
+                        out[i].dy = dy;
+                    }
+                    break;
+                }
+                if (!seen) {
+                    out.push_back({element, dx, dy});
+                    best.push_back(d2);
+                }
+            }
     }
+
+private:
+    LibrhiRenderer::Impl& impl_;
 };
 
 LibrhiRenderer::LibrhiRenderer() : impl_(std::make_unique<Impl>()) {}
@@ -595,7 +749,7 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
 
 Backend LibrhiRenderer::handle() noexcept {
     if (!impl_->sink) impl_->sink = std::make_unique<LibrhiFrameSink>(*impl_);
-    if (!impl_->picker) impl_->picker = std::make_unique<LibrhiPicker>();
+    if (!impl_->picker) impl_->picker = std::make_unique<LibrhiPicker>(*impl_);
     Backend b;
     b.resources = impl_->resources.get();
     b.frames = impl_->sink.get();
