@@ -286,8 +286,8 @@ int main(int argc, char** argv) {
     const char* frames = std::getenv("VCAD_FRAMES");
     host.maxFrames = frames ? std::atol(frames) : 0;
 
-    // A Metal-backed view for bgfx. The Controller puts vCAD's own CAMetalLayer on it
-    // (render/src/MetalSurface.mm), the same as for the Qt shell's native view.
+    // A Metal-backed view. The renderer makes what it draws through from it (ADR 0012 step 5), the
+    // same as for the Qt shell's native view.
     host.metalView = SDL_Metal_CreateView(host.window);
     if (host.metalView == nullptr) {
         std::fprintf(stderr, "SDL_Metal_CreateView: %s\n", SDL_GetError());
@@ -295,6 +295,11 @@ int main(int argc, char** argv) {
     }
 
     host.shell = std::make_unique<Shell>(std::span<const std::uint8_t>(cad_libgui_font, cad_libgui_font_size));
+    // Before attach: a renderer that crashed the last launch while starting is skipped this time.
+    if (char* prefs = SDL_GetPrefPath("vCAD", "vCAD")) {
+        host.shell->setStartupMarker(std::filesystem::path(prefs) / "renderer-startup.txt");
+        SDL_free(prefs);
+    }
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(host.window, &pw, &ph);
     if (auto r = host.shell->attach(host.metalView, std::uint32_t(pw), std::uint32_t(ph),

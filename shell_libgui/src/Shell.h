@@ -68,6 +68,10 @@ public:
     kernel::Result<void> attach(void* nativeView, std::uint32_t pixelWidth, std::uint32_t pixelHeight,
                                 double scale);
 
+    /// Where to remember a renderer that crashed the application while starting (ADR 0012): a file
+    /// in the user's preferences folder. Call before attach().
+    void setStartupMarker(std::filesystem::path file) { controller_.setStartupMarker(std::move(file)); }
+
     /// The OS services: file dialogs, message boxes, the window title.
     void setHost(HostServices host);
 

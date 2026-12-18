@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QGuiApplication>
 #include <QPalette>
+#include <QStandardPaths>
 
 #include <algorithm>
 #include <cmath>
@@ -107,6 +108,12 @@ bool Viewport::attachRenderer() {
         setAttribute(Qt::WA_NativeWindow, true);
         view = reinterpret_cast<void*>(winId());
     }
+
+    // Beside the settings: a renderer that crashed the last launch while starting is skipped this
+    // time, rather than crashing every launch (ADR 0012).
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (!config.isEmpty())
+        controller_.setStartupMarker(std::filesystem::path(config.toStdString()) / "renderer-startup.txt");
 
     auto r = controller_.attachRenderer(w, h, view, dpr);
     if (!r && view != nullptr) {

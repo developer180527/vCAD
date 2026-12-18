@@ -134,8 +134,13 @@ kernel::Result<void> Controller::attachRendererTo(std::uint32_t width, std::uint
     // Which renderer is render's business, not ours: it tries what was asked for, or the best this
     // build has, and a renderer that would draw nothing counts as one that failed (ADR 0012).
     rendererAttempts_.clear();
-    auto gpu = render::createRenderer(config, preferredRenderer_, &rendererAttempts_);
+    render::RendererSearch search;
+    search.preferred = preferredRenderer_;
+    search.attempts = &rendererAttempts_;
+    search.marker = &startupMarker_;
+    auto gpu = render::createRenderer(config, search);
     if (!gpu) return gpu.error();
+    rendererSettled_ = false;   // the marker still says "starting" until a frame has ended
 
     gpu_ = std::move(gpu.value());
     active_ = gpu_->handle();
@@ -182,6 +187,23 @@ void Controller::submitFrame() {
 void Controller::endFrame() {
     if (!gpu_ || !presenting_) return;
     active_.frames->present();
+    settleRenderer();
+}
+
+void Controller::setStartupMarker(std::filesystem::path file) {
+    // Read once, before this process starts a renderer. Re-read after -- a second viewport
+    // attaching, a shell retrying -- it would find THIS process's own "starting" line and record a
+    // renderer that is running perfectly well as one that crashed.
+    if (gpu_ || (!startupMarker_.file().empty() && startupMarker_.file() == file)) return;
+    startupMarker_ = render::StartupMarker(std::move(file));
+}
+
+void Controller::settleRenderer() {
+    // After the first ended frame, not after attach: a driver that crashes does so as readily in the
+    // first present as in device creation, and the marker has to still be there if it does.
+    if (rendererSettled_) return;
+    rendererSettled_ = true;
+    startupMarker_.settled();
 }
 
 kernel::Result<Controller::RenderedFrame> Controller::renderFrame() {
@@ -193,6 +215,7 @@ kernel::Result<Controller::RenderedFrame> Controller::renderFrame() {
     const auto t0 = std::chrono::steady_clock::now();
     active_.frames->submit(scene_->frame());
     active_.frames->present();   // a capture cannot read a frame that has not ended
+    settleRenderer();
     const auto t1 = std::chrono::steady_clock::now();
     auto pixels = gpu_->captureFrame();
     const auto t2 = std::chrono::steady_clock::now();

@@ -11,6 +11,7 @@
 #include "cad/render/UiPass.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -135,6 +136,62 @@ struct RendererAttempt {
 kernel::Result<std::unique_ptr<IRenderer>> createRenderer(const RendererConfig&,
                                                           std::string_view preferred = {},
                                                           std::vector<RendererAttempt>* attempts = nullptr);
+
+/// Remembers, across launches, a renderer that took the process down while it was starting
+/// (ADR 0012, Decision 1).
+///
+/// A driver can crash inside device creation, where no error is returned and nothing after the
+/// crash runs. So the marker is written BEFORE a renderer is tried and removed once it has settled
+/// (the first frame ended). One still there at the next launch means that renderer killed the last
+/// one: it is recorded as crashed and skipped from then on, so a machine where it crashes still
+/// reaches the next renderer instead of crashing at every start.
+///
+/// The file is plain text beside the application's settings, one line per fact ("crashed librhi",
+/// "starting bgfx"). A default-constructed marker, or one whose file cannot be written, remembers
+/// nothing and changes nothing: a marker that fails must never stop the application starting.
+class StartupMarker {
+public:
+    StartupMarker() = default;
+    /// Reads `file`, if it exists. A renderer it says was starting is now a crashed one.
+    explicit StartupMarker(std::filesystem::path file);
+
+    [[nodiscard]] const std::filesystem::path& file() const noexcept { return file_; }
+    [[nodiscard]] bool crashed(std::string_view id) const;
+    [[nodiscard]] const std::vector<std::string>& crashedRenderers() const noexcept { return crashed_; }
+
+    /// Before trying `id`. Written through to the file before returning.
+    void starting(std::string_view id);
+    /// `id` is not starting any more: it failed with an error, or it came up and ended a frame.
+    void settled();
+    /// Try `id` again: a settings page's "retry", after a driver update.
+    void forget(std::string_view id);
+
+private:
+    void write() const;
+
+    std::filesystem::path file_;
+    std::vector<std::string> crashed_;
+    std::string starting_;
+};
+
+/// How to look for a renderer: createRenderer's arguments beyond the configuration.
+struct RendererSearch {
+    /// As createRenderer's `preferred`: asked for by name, that one or an error.
+    std::string_view preferred;
+    std::vector<RendererAttempt>* attempts = nullptr;
+    /// Skips renderers that crashed a previous launch, and records the one being tried. The caller
+    /// calls `settled()` once a frame has ended. Null: no memory across launches.
+    StartupMarker* marker = nullptr;
+    /// The renderers to search, highest priority first. Empty: this build's, renderers(). Tests pass
+    /// their own, with renderers built to fail.
+    std::span<const RendererFactory> from;
+};
+
+/// createRenderer, with a start-up marker and a table to search.
+///
+/// A renderer that crashed a previous launch is skipped, with the reason in its attempt; asked for
+/// by name, it is an error naming the marker file, rather than a second crash.
+kernel::Result<std::unique_ptr<IRenderer>> createRenderer(const RendererConfig&, const RendererSearch&);
 
 /// The process default for RendererConfig::shaderDirectory: the folder holding the compiled shaders,
 /// which a shell sets once to the one beside its executable. $CAD_SHADER_DIR overrides both.

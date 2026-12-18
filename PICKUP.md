@@ -13,8 +13,8 @@ has since landed (e.g. `SceneBuilder::setSketchOverlay` exists, while the Qt she
      with native dialogs, an Inventor-matched theme. Host is SDL3 (vcpkg feature `shell-libgui`).
   2. bgfx → **librhi**, the user's own RHI (`~/Developer/librhi`: Metal 4, Vulkan 1.3, D3D12), with
      renderers **swappable** so a machine that cannot run librhi falls back to bgfx or WebGPU. The
-     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **steps 1–7
-     are done**; step 8 is next.
+     plan is [ADR 0012](docs/decisions/0012-swappable-renderers.md), eight steps; **all eight
+     steps are done**; the librhi backend is next.
 - **libgui is pinned** in `cmake/CadLibgui.cmake` (now `017ac12`, render contract 5). The pin is a
   plain variable: edit the line to move it. `-DLIBGUI_PIN_OVERRIDE=<commit>` builds another on
   purpose. The shell refuses to start if libgui's contract is not the one `render/shaders/ui/fs_ui.sc`
@@ -48,8 +48,8 @@ CPU reference render every frame, which is slow: use it for one screenshot, not 
 1. **Check step 5 on the iPad.** Shells now hand over a view and the bgfx backend makes the
    `CAMetalLayer` (`render/src/MetalSurfaceIOS.mm` takes the `UIView`'s own). The bridge's
    interface did not change, but it has not been built since step 2.
-2. ADR 0012 step 8: the fallback chain with a start-up crash marker.
-3. Then the librhi backend.
+2. The librhi backend (ADR 0012 is otherwise done). The iPad bridge should also call
+   `Controller::setStartupMarker` with a file in Application Support.
 
 ## Known gaps
 

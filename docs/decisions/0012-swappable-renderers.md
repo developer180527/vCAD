@@ -279,7 +279,18 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
    fail rather than pass when they find none. `tools/audit/selftest.py` proves each can fail.
    **Changed from the plan:** the spikes no longer construct `BgfxBackend`; they ask
    `createRenderer` for bgfx by name, so they measure the path the product ships.
-8. The fallback chain and the start-up marker, tested with a renderer built to fail.
+8. ✅ The fallback chain and the start-up marker, tested with renderers built to fail
+   (`tests/acceptance/renderer_fallback.cpp`). `render::StartupMarker` writes "starting <id>"
+   before a renderer is created; an error clears it, and `Controller` clears it when the first
+   frame ends. A line still there at the next launch becomes "crashed <id>", written at once, and
+   that renderer is skipped from then on: in the chain with its reason, asked for by name as an
+   error naming the marker file to delete; `forget(id)` is the "try again". The crash is proved in
+   a forked child that ends inside `create()`. `RendererSearch` passes the marker and, for tests, a
+   table of fake renderers. The libgui and Qt shells keep the marker beside their settings.
+   **Changed from the plan:** "the first that initialises *and presents a frame* wins" is enforced
+   across launches by the marker, not within one: a renderer that initialises and then fails to
+   present without crashing is not replaced mid-launch. **Not done:** the iPad bridge sets no marker
+   (it cannot be built here), and no settings page offers "try again" yet.
 
 Then the librhi backend, written against a seam that no longer mentions bgfx.
 

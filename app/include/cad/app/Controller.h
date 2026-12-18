@@ -580,6 +580,18 @@ public:
     /// One that was asked for and fails is an error from attach, never a quiet substitute.
     void setPreferredRenderer(std::string id) { preferredRenderer_ = std::move(id); }
 
+    /// Where to remember a renderer that crashed the application while starting, so the next
+    /// launch skips it and reaches the next renderer (ADR 0012). A file beside the shell's settings;
+    /// call before attaching. Unset, nothing is remembered and a crashing renderer crashes every
+    /// launch. The marker settles when the first frame ends. Read once: a second call for the same
+    /// file, or any call once a renderer is attached, does nothing.
+    void setStartupMarker(std::filesystem::path file);
+    /// Renderers a previous launch recorded as having crashed while starting, so a shell can say
+    /// why one was skipped and offer to try it again.
+    [[nodiscard]] const std::vector<std::string>& crashedRenderers() const noexcept {
+        return startupMarker_.crashedRenderers();
+    }
+
     /// Every renderer the last attach tried, in order, and why each one that failed did. What a
     /// shell shows when the viewport is blank, and what a bug report needs.
     [[nodiscard]] const std::vector<render::RendererAttempt>& rendererAttempts() const noexcept {
@@ -1303,6 +1315,10 @@ private:
     /// singleton with a real lifetime, unlike the null backend which is just memory.
     std::unique_ptr<render::IRenderer> gpu_;
     std::string preferredRenderer_;
+    render::StartupMarker startupMarker_;
+    /// The first frame since attach has ended, and the marker with it. One write, not one per frame.
+    bool rendererSettled_ = true;
+    void settleRenderer();
     std::vector<render::RendererAttempt> rendererAttempts_;
 
     /// Whichever of the two the scene is currently built against. Nothing above the seam knows
