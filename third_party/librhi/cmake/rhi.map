@@ -1,0 +1,8 @@
+/* Linux shared build: export the C ABI (rhi*) and nothing else (DR-0015).
+ * -fvisibility=hidden is not enough with GCC: libstdc++'s inline variables
+ * (std::ranges::__cust::data, std::piecewise_construct, ...) are emitted as
+ * GNU "unique" symbols, which ignore visibility. */
+RHI_0 {
+    global: rhi*;
+    local: *;
+};

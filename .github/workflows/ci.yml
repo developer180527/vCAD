@@ -535,12 +535,8 @@ jobs:
   # one librhi's own CI lane uses. The only place its SPIR-V shaders actually draw: librhi does not
   # build its Vulkan backend on macOS, and the matrix above does not build the renderer at all.
   #
-  # Two inputs this repository cannot give itself:
-  #   * librhi is a PRIVATE repository, which this workflow's own token cannot read. A repository
-  #     secret LIBRHI_TOKEN -- a fine-grained token with read access to developer180527/librhi's
-  #     contents -- is what fetches it. Without it the job FAILS, naming the secret: a job that
-  #     skipped itself would read as "Vulkan checked" when nothing was.
-  #   * imgdiff, which the golden-picture test needs, is public and is cloned beside the checkout.
+  # librhi is vendored (third_party/librhi), so this needs no token. imgdiff, which the golden test
+  # needs, is public and is cloned beside the checkout.
   librhi-vulkan:
     name: librhi on Vulkan (lavapipe)
     needs: lint
@@ -576,24 +572,6 @@ jobs:
         # Said in the log, so a pass can be read as "drawn by lavapipe", not assumed.
         run: vulkaninfo --summary
 
-      - name: librhi at vCAD's pin
-        id: librhi
-        env:
-          TOKEN: ${{ secrets.LIBRHI_TOKEN }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::LIBRHI_TOKEN is not set: librhi is a private repository, and without it this job cannot fetch it, so Vulkan is NOT checked. Add a repository secret LIBRHI_TOKEN with read access to developer180527/librhi."
-            exit 1
-          fi
-          pin=$(sed -n 's/^set(LIBRHI_PIN \([0-9a-f]*\)).*/\1/p' cmake/CadLibrhi.cmake)
-          if [ -z "$pin" ]; then echo "::error::no LIBRHI_PIN in cmake/CadLibrhi.cmake"; exit 1; fi
-          echo "pin=$pin" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          repository: developer180527/librhi
-          ref: ${{ steps.librhi.outputs.pin }}
-          token: ${{ secrets.LIBRHI_TOKEN }}
-          path: librhi
       - uses: actions/checkout@v4
         with:
           repository: developer180527/imgdiff
@@ -619,7 +597,6 @@ jobs:
             -DVCPKG_OVERLAY_TRIPLETS=${{ github.workspace }}/cmake/triplets \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAD_BUILD_SPIKES=OFF -DCAD_BUILD_RENDER=ON \
             -DCAD_SLANGC="$SLANGC" \
-            -DFETCHCONTENT_SOURCE_DIR_LIBRHI=${{ github.workspace }}/librhi \
             -DCAD_IMGDIFF_DIR=${{ github.workspace }}/imgdiff 2>&1 | tee configure.log
           # Each of these is a way to be green while drawing nothing on Vulkan.
           grep -q "librhi: Vulkan backend ON" configure.log || { echo "::error::librhi's Vulkan backend was not built"; exit 1; }
