@@ -64,3 +64,33 @@ TEST_CASE("a readback inside an open frame is refused; after present it works", 
     CHECK(px[1] < 50);
     CHECK(px[2] < 50);
 }
+
+TEST_CASE("a renderer started after another has stopped draws and picks through its own state", "[render][gpu][frame]") {
+    // The frame sink and picker were function-local statics, bound to the FIRST renderer a process
+    // made. Every later one drew and picked through that one's freed state. An application that
+    // starts its renderer once never sees it; a fallback chain, a reopened iPad view, or a test that
+    // starts two in sequence does.
+    {
+        auto first = offscreen(32, 32);
+        if (!first) SKIP("no GPU renderer can start here");
+        first->handle().frames->present();
+    }   // the first is gone
+
+    auto second = offscreen(64, 48);
+    REQUIRE(second);
+    render::SceneFrame frame;
+    frame.viewport = {64, 48, 1.0f};
+    frame.background[0] = 0.0f;
+    frame.background[1] = 0.0f;
+    frame.background[2] = 1.0f;   // blue, and a size the first never had
+    for (int i = 0; i < 3; ++i) {
+        second->handle().frames->submit(frame);
+        second->handle().frames->present();
+    }
+    auto pixels = second->captureFrame();
+    REQUIRE(pixels.ok());
+    REQUIRE(pixels.value().size() == 64u * 48u * 4u);
+    const auto* px = &pixels.value()[(24u * 64u + 32u) * 4u];
+    CHECK(px[2] > 200);
+    CHECK(px[0] < 50);
+}

@@ -1,6 +1,6 @@
 # 0012 — Renderers are swappable, and chosen at start-up
 
-Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), steps 3 and 4 on 17 Dec; step 5 is next. `render/` still has one renderer, bgfx.
+Status: accepted, in progress (17 Dec 2026). Steps 1 and 2 of "Order" landed 11 Nov 2026 (`f475d15`, `80650ce`), steps 3 and 4 on 17 Dec, 6a on 18 Dec; 6b is next, then 5. `render/` still has one renderer, bgfx.
 Consumers: `render`, `app::Controller`, and all three shells (`shell_qt`, `shell_libgui`, `shell_ios`). Not `abi`: the session keeps its `NullBackend` and is unaffected.
 
 On acceptance this supersedes two earlier statements, and each gets a line pointing here:
@@ -231,6 +231,18 @@ Each step is one commit, bgfx-only and behaviour-preserving until the last:
    GPU renderer starts.
 5. `NativeSurface`: the layer moves from `Controller` into the bgfx backend.
 6. The conformance suite, parameterised over `renderers()`, with the first pixel references.
+   - ✅ **6a, the scene** (`tests/acceptance/renderer_conformance.cpp`): every renderer in the
+     registry renders one scene through `app::Controller` and is checked on background, part,
+     coverage, a pick at the centre and at a corner, and selection on and off; with two or more
+     renderers, each image is compared with the others. **Changed from the plan:** no committed
+     reference images, since test images are data this repository does not keep; the checks are
+     what the scene means, plus agreement between renderers. A renderer that cannot start skips,
+     naming itself.
+   - It found a real bug at once: bgfx's frame sink and picker were function-local statics bound to
+     the first backend a process made, so every later one drew and picked through a destroyed one's
+     state. Fixed; `frame_order.cpp` pins it.
+   - **6b, the interface pass** against libgui's reference renderer: not yet. It needs the pass to
+     draw into a texture that can be read back.
 7. The two guards.
 8. The fallback chain and the start-up marker, tested with a renderer built to fail.
 

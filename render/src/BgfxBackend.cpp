@@ -607,6 +607,12 @@ struct BgfxBackend::Impl {
     void* ownedSurface = nullptr;
 
     BgfxResources resources;
+    /// This backend's frame sink and picker, made on first handle(). Members, not statics: they
+    /// were function-local statics in handle(), bound to whichever backend asked FIRST, so every
+    /// later backend in the process drew and picked through a destroyed one's state. Invisible
+    /// while an application started bgfx once; a fallback chain or a reopened view starts it twice.
+    std::unique_ptr<IFrameSink> sink;
+    std::unique_ptr<IPicker> picker;
 
     bgfx::ProgramHandle shaded = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle edge = BGFX_INVALID_HANDLE;
@@ -1645,12 +1651,12 @@ bool BgfxBackend::programsReady() const {
 }
 
 Backend BgfxBackend::handle() noexcept {
-    static BgfxFrameSink sink(*impl_);
-    static BgfxPicker picker(*impl_);
+    if (!impl_->sink) impl_->sink = std::make_unique<BgfxFrameSink>(*impl_);
+    if (!impl_->picker) impl_->picker = std::make_unique<BgfxPicker>(*impl_);
     Backend b;
     b.resources = &impl_->resources;
-    b.frames = &sink;
-    b.picker = &picker;
+    b.frames = impl_->sink.get();
+    b.picker = impl_->picker.get();
     b.name = std::string("bgfx-") + rendererName();
     return b;
 }
