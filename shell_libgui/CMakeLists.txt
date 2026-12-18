@@ -85,15 +85,23 @@ set_target_properties(vcad_libgui PROPERTIES MACOSX_BUNDLE FALSE OUTPUT_NAME vca
 # POST_BUILD). Both sets: the scene's and the interface's.
 get_target_property(_scene_shaders cad_shaders CAD_SHADER_OUTPUTS)
 get_target_property(_ui_shaders cad_ui_shaders CAD_SHADER_OUTPUTS)
+# librhi's too, when it is built: see shell_qt/CMakeLists.txt.
+set(_librhi_shaders "")
+if(TARGET cad_librhi_shaders)
+  get_target_property(_librhi_shaders cad_librhi_shaders CAD_SHADER_OUTPUTS)
+endif()
 set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/shaders.stamp")
 add_custom_command(
   OUTPUT "${_stamp}"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_BINARY_DIR}/shaders" "$<TARGET_FILE_DIR:vcad_libgui>/shaders"
   COMMAND ${CMAKE_COMMAND} -E touch "${_stamp}"
-  DEPENDS ${_scene_shaders} ${_ui_shaders}
+  DEPENDS ${_scene_shaders} ${_ui_shaders} ${_librhi_shaders}
   COMMENT "Copying shader binaries beside vcad_libgui")
 add_custom_target(vcad_libgui_shaders ALL DEPENDS "${_stamp}")
 add_dependencies(vcad_libgui_shaders cad_shaders cad_ui_shaders)
+if(TARGET cad_librhi_shaders)
+  add_dependencies(vcad_libgui_shaders cad_librhi_shaders)
+endif()
 add_dependencies(vcad_libgui vcad_libgui_shaders)
 
 # The interface pass against libgui's reference renderer (ADR 0012, step 6b). Its own program because

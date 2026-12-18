@@ -201,6 +201,7 @@ int main(int argc, char** argv) {
     app.setOrganizationName(QStringLiteral("vCAD"));
 
     QString shotPath;
+    bool demo = false;
     QSize shotSize;
     int shotTheme = -1;
     int shotTab = -1;
@@ -227,6 +228,10 @@ int main(int argc, char** argv) {
             shotTheme = QString::fromLocal8Bit(argv[++i]).toInt();
         } else if (arg == QStringLiteral("--home")) {
             shotHome = true;
+        } else if (arg == QStringLiteral("--demo")) {
+            // The demo part, ON SCREEN: --shot renders offscreen, so it cannot show whether a
+            // renderer presents to the window -- which is what this is for (CAD_RENDERER=...).
+            demo = true;
         } else if (arg == QStringLiteral("--sketch")) {
             shotSketch = 2;
             // An optional count of lines to draw. 0 keeps the seeded profile closed.
@@ -262,6 +267,11 @@ int main(int argc, char** argv) {
         proshell::applyTheme(app, static_cast<proshell::Theme>(shotTheme));
     } else {
         window.restoreTheme();
+    }
+    if (demo && shotPath.isEmpty()) {
+        // Inside the event loop, for the reason screenshot() gives: bringing up the renderer on the
+        // main thread before app.exec() deadlocks bgfx's Metal backend.
+        QTimer::singleShot(0, &window, [&window] { window.openDemoDocument(); });
     }
     if (!shotPath.isEmpty()) {
         return screenshot(app, window, shotPath, shotTab, shotHome, shotPlugins, shotSelect,

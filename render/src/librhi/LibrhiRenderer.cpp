@@ -6,6 +6,11 @@
 #include "cad/log/Log.h"
 
 #include "rhi/rhi.hpp"
+#include "rhi/rhi_present.hpp"
+
+#if defined(__APPLE__)
+#include "../MetalSurface.h"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -268,6 +273,16 @@ struct LibrhiRenderer::Impl {
     std::vector<std::uint8_t> highlightUploaded;
     bool highlightsActive = false;
 
+    // Presenting (phase 4). The layer is made on the shell's view, as the bgfx renderer makes its
+    // own, and the swapchain is librhi_present's on it. Null when offscreen.
+    void* layer = nullptr;
+    rhi::SwapchainPtr swapchain;
+    rhi::PipelineHandle presentPipeline;
+    std::uint32_t surfaceWidth = 0, surfaceHeight = 0;   // the window's pixels
+    /// The scene goes to the window: the surface IS the viewport. In sceneToTexture mode the window
+    /// is the interface's to fill (phase 5), and the scene is a texture it samples.
+    bool presentsScene() const { return swapchain && !config.sceneToTexture; }
+
     rhi::CommandList open{};   // the frame being recorded: between IFrameSink::submit and present
     bool frameOpen = false;
     rhi::TimelineValue lastFrame = 0;
@@ -393,6 +408,18 @@ struct LibrhiRenderer::Impl {
             if (!pick) return fromRhi("build the edge pick pipeline", pick.error());
             pickEdges[onTop] = *pick;
         }
+        if (swapchain) {
+            // Into the swapchain's own format, whatever the layer was given (BGRA8 by default).
+            rhi::GraphicsPipelineDesc d{.vertex = {shaderBytes, "vcad_present_vs"},
+                                        .fragment = {shaderBytes, "vcad_present_fs"},
+                                        .colorCount = 1,
+                                        .cull = rhi::CullMode::None,
+                                        .debugName = "vcad present"};
+            d.colorFormats[0] = swapchain->format();
+            auto made = device->createGraphicsPipeline(d);
+            if (!made) return fromRhi("build the present pipeline", made.error());
+            presentPipeline = *made;
+        }
         auto fb = device->createBuffer({.size = sizeof(FrameWords), .usage = rhi::BufferUsage_Storage,
                                         .memory = rhi::MemoryKind::Upload, .debugName = "vcad frame"});
         if (!fb) return fromRhi("create the frame's buffer", fb.error());
@@ -408,6 +435,7 @@ struct LibrhiRenderer::Impl {
         for (auto* set : {&edges, &pickEdges})
             for (auto& p : *set)
                 if (p.valid()) device->destroy(p), p = {};
+        if (presentPipeline.valid()) device->destroy(presentPipeline), presentPipeline = {};
         if (frameBuffer.valid()) device->destroy(frameBuffer), frameBuffer = {};
         if (highlightBuffer.valid()) device->destroy(highlightBuffer), highlightBuffer = {};
     }
@@ -598,11 +626,56 @@ struct LibrhiRenderer::Impl {
             std::memcpy(out.data() + std::size_t(row) * w, src + std::size_t(row) * pitch, std::size_t(w) * 4);
     }
 
+    void resizeSurface(std::uint32_t w, std::uint32_t h) {
+        if (!swapchain || w == 0 || h == 0 || (w == surfaceWidth && h == surfaceHeight)) return;
+        surfaceWidth = w;
+        surfaceHeight = h;
+#if defined(__APPLE__)
+        // The layer first: its drawable size is what the next acquire is made at.
+        resizeMetalLayer(layer, w, h, config.surface.scale);
+#endif
+        swapchain->resize(w, h);
+    }
+
+    /// Records the scene's colour into the window's next image, at the end of the open frame. False
+    /// when there is no image this frame (the window is resizing, or hidden): the frame still runs,
+    /// and is not shown.
+    bool recordPresent() {
+        auto image = swapchain->acquire();
+        if (!image) {
+            // NotReady is a frame with nowhere to go, not a failure; anything else is said once a frame.
+            if (image.error().code != rhi::ErrorCode::NotReady) {
+                CAD_WARN(cad::log::Category::Render) << "librhi: no window image: " << std::string_view(image.error().message);
+            }
+            return false;
+        }
+        open->transition(rhi::Transition{.texture = colour, .layout = rhi::Layout::ShaderRead});
+        open->transition(rhi::Transition{.texture = *image, .layout = rhi::Layout::ColorTarget, .discard = true});
+        const std::uint32_t w = swapchain->width(), h = swapchain->height();
+        rhi::RenderingDesc pass{.colorCount = 1, .width = w, .height = h};
+        pass.colors[0] = {.texture = *image, .clear = false};
+        open->beginRendering(pass);
+        open->setViewport({.x = 0, .y = 0, .width = float(w), .height = float(h)});
+        open->setScissor(0, 0, w, h);
+        open->setPipeline(presentPipeline);
+        open->setUserConstants(DrawWords{colour.index, 0, 0, 0});
+        open->drawInstanced(3, 1, 0, 0, 0);
+        open->endRendering();
+        open->transition(rhi::Transition{.texture = *image, .layout = rhi::Layout::Present});
+        return true;
+    }
+
     void present() {
         if (!frameOpen) return;
         frameOpen = false;
+        const bool shown = presentsScene() && recordPresent();
         lastFrame = device->submit(rhi::QueueType::Graphics, open);
         open = {};
+        if (shown) {
+            if (auto r = swapchain->present(); !r) {
+                CAD_WARN(cad::log::Category::Render) << "librhi: present failed: " << std::string_view(r.error().message);
+            }
+        }
         // Phase 1 waits for every frame, which keeps resource lifetime trivially safe. Frames in
         // flight (and destruction deferred until the GPU is done) come with presenting, in phase 4.
         (void)device->wait(rhi::QueueType::Graphics, lastFrame);
@@ -614,6 +687,8 @@ public:
     explicit LibrhiFrameSink(LibrhiRenderer::Impl& impl) : impl_(impl) {}
     void resize(const Viewport& v) override {
         impl_.config.viewport = v;
+        // Presenting the scene directly, the window IS the viewport: the layer, then the swapchain.
+        if (impl_.presentsScene()) impl_.resizeSurface(v.width, v.height);
         if (v.width == impl_.width && v.height == impl_.height) return;
         if (auto r = impl_.createTargets(v.width, v.height); !r) {
             CAD_ERROR(cad::log::Category::Render) << r.error().message << " (" << r.error().detail << ")";
@@ -708,6 +783,12 @@ LibrhiRenderer::~LibrhiRenderer() {
     impl_->resources.reset();   // its buffers, before the device that made them
     impl_->releasePipelines();
     impl_->releaseTargets();
+    impl_->swapchain.reset();   // every swapchain before its device (rhi_present.h)
+    impl_->device.reset();
+#if defined(__APPLE__)
+    destroyMetalLayer(impl_->layer);   // the view's layer, released after nothing draws to it
+#endif
+    impl_->layer = nullptr;
 }
 
 kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
@@ -716,9 +797,6 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
     if (config.sceneToTexture && config.offscreen())
         return Error{ErrorCode::InvalidInput, "The renderer needs a window to draw into.",
                      "sceneToTexture with a null NativeSurface::view"};
-    if (!config.offscreen())
-        return Error{ErrorCode::Unsupported, "The librhi renderer cannot draw to a window yet.",
-                     "presenting is phase 4 of the librhi renderer (ADR 0012)"};
     impl_->config = config;
 
     rhi::DeviceDesc desc;
@@ -739,6 +817,26 @@ kernel::Result<void> LibrhiRenderer::initialise(const RendererConfig& config) {
         impl_->device.reset();
         return Error{ErrorCode::Unsupported, "No GPU renderer available; the viewport would draw nothing.",
                      "librhi chose its Null backend"};
+    }
+    if (!config.offscreen()) {
+#if defined(__APPLE__)
+        // In sceneToTexture mode the window is its own size; otherwise it is the viewport.
+        const std::uint32_t w = config.sceneToTexture ? config.surface.width : config.viewport.width;
+        const std::uint32_t h = config.sceneToTexture ? config.surface.height : config.viewport.height;
+        impl_->layer = createMetalLayerForView(config.surface.view, w, h, config.surface.scale);
+        if (impl_->layer == nullptr)
+            return Error{ErrorCode::Unsupported, "The renderer could not attach to the window.",
+                         "createMetalLayerForView returned null"};
+        auto sc = rhi::createSwapchain(*impl_->device, {.nativeSurface = impl_->layer,
+                                                        .width = std::max(w, 1u), .height = std::max(h, 1u)});
+        if (!sc) return fromRhi("create the window's swapchain", sc.error());
+        impl_->swapchain = std::move(*sc);
+        impl_->surfaceWidth = std::max(w, 1u);
+        impl_->surfaceHeight = std::max(h, 1u);
+#else
+        return Error{ErrorCode::Unsupported, "The librhi renderer presents on Apple platforms only so far.",
+                     "its shaders are built for Metal only (ADR 0012, librhi phase 2)"};
+#endif
     }
     impl_->resources = std::make_unique<LibrhiResources>(*impl_->device);
     if (auto r = impl_->createTargets(config.viewport.width, config.viewport.height); !r) return r;
@@ -767,9 +865,18 @@ RendererInfo LibrhiRenderer::info() const {
     return i;
 }
 
-TextureId LibrhiRenderer::sceneTexture() const { return TextureId::None; }   // phase 4
+TextureId LibrhiRenderer::sceneTexture() const {
+    // Only in sceneToTexture mode, as the interface says. Offset by one so index 0 is not None, and
+    // the generation kept above it, so a stale id cannot name the texture that replaced it.
+    if (!impl_->config.sceneToTexture || !impl_->colour.valid()) return TextureId::None;
+    return TextureId{(std::uint64_t(impl_->colour.generation) << 32) | (std::uint64_t(impl_->colour.index) + 1)};
+}
 
-void LibrhiRenderer::resizeSurface(std::uint32_t, std::uint32_t) {}   // phase 4: no surface yet
+void LibrhiRenderer::resizeSurface(std::uint32_t width, std::uint32_t height) {
+    // The window and the scene differ in size only in sceneToTexture mode; otherwise the window
+    // follows the viewport, through IFrameSink::resize.
+    if (impl_->config.sceneToTexture) impl_->resizeSurface(width, height);
+}
 
 kernel::Result<std::vector<std::uint8_t>> LibrhiRenderer::captureFrame() {
     Impl& m = *impl_;
@@ -805,8 +912,8 @@ bool librhiAvailable(std::string* why) {
         // Keep in step with ADR 0012's phase list: this is the line a user reads when they ask why
         // librhi was not used, and it said "background only" for two phases after that stopped
         // being true.
-        *why = "incomplete: it draws and picks the scene offscreen, but cannot yet present to a window "
-               "or draw the interface (ADR 0012, librhi phases 1-3 of 6 done); set "
+        *why = "incomplete: it draws, picks and presents the scene, but cannot draw the interface yet "
+               "and waits for every frame (ADR 0012, librhi phase 4 in progress); set "
                "CAD_LIBRHI_INCOMPLETE=1 to try it";
     return false;
 }

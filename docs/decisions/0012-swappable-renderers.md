@@ -336,8 +336,17 @@ developer. It moves above bgfx in the last phase, when it passes everything bgfx
    it always skipped; it now draws every renderer's scenes itself. **Not checked:** a rectangle pick
    through `Controller`, which exposes none (the picker's `pickRect` shares `readIds` with the
    others).
-4. Presenting: a swapchain on the CAMetalLayer (`MetalSurface`), frames in flight, and the scene
-   in a texture for shell_libgui.
+4. Presenting -- **first half done**: a CAMetalLayer made on the shell's view by `MetalSurface`, as
+   bgfx's is, and librhi_present's swapchain on it. The scene still draws into its RGBA8 target
+   (what the goldens, the capture and picking read), and a fullscreen pass copies it into the
+   window's image: a CAMetalLayer offers BGRA8 and wider, never RGBA8, so it is a draw, not a copy.
+   In sceneToTexture mode that target is `sceneTexture()`, and putting it in the window is the
+   interface pass's job (phase 5). Checked on screen in the Qt shell beside bgfx: the same picture
+   (`vcad --demo` with `CAD_RENDERER=librhi CAD_LIBRHI_INCOMPLETE=1`). **Not checked by any test**:
+   no test has a window. **Found alongside:** the shells copied shaders only when bgfx's changed, so
+   librhi's never reached them; `cad_librhi_shaders` now publishes CAD_SHADER_OUTPUTS like the
+   others. **Still to do:** frames in flight -- every frame is still waited for, which keeps buffer
+   reuse and destruction trivially safe -- and a window resized live, untried.
 5. The interface pass, in the instanced form librhi can take, held to libgui's reference.
 6. Above bgfx in the registry.
 

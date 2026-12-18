@@ -181,3 +181,32 @@ uint vcad_pick_fs(VOut i) : SV_Target
     clipSection(i.world);   // what the section has cut away cannot be picked
     return i.slot + 1;
 }
+
+// ── presenting ────────────────────────────────────────────────────────────────────────────────────
+
+// The scene's colour target copied into the window's image, pixel for pixel. A pass rather than a
+// copy because the two are different formats: the scene draws RGBA8 (what the goldens, the capture
+// and the interface sample), and a CAMetalLayer offers BGRA8 and wider, never RGBA8. Load, not
+// Sample: the sizes are equal, and a filter could only blur.
+//
+// Root words: 0 the scene's colour texture (its bindless index).
+struct PresentOut
+{
+    float4 pos : SV_Position;
+}
+
+// One triangle covering the target: (-1,-1), (3,-1), (-1,3).
+[shader("vertex")]
+PresentOut vcad_present_vs(uint vertex : SV_VertexID)
+{
+    const float2 p = float2(float((vertex << 1) & 2), float(vertex & 2));
+    PresentOut o;
+    o.pos = float4(p * 2.0 - 1.0, 0, 1);
+    return o;
+}
+
+[shader("fragment")]
+float4 vcad_present_fs(PresentOut i) : SV_Target
+{
+    return rhi_texture(rhi_userWord(0)).Load(int3(int2(i.pos.xy), 0));
+}

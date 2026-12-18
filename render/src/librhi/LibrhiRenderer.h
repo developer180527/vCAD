@@ -8,9 +8,10 @@
 // alone is compiled as C++23, behind `Impl`.
 //
 // Built in phases, each one a commit (see the ADR):
-//   1. a device, resources, a frame that clears to the background, and a capture   <- this
+//   1. a device, resources, a frame that clears to the background, and a capture
 //   2. the scene: shaded faces and edges in Slang, held to the conformance goldens
-//   3. picking         4. presenting to a window         5. the interface pass
+//   3. picking         4. presenting to a window (frames in flight still to do)
+//   5. the interface pass
 // Until phase 2 passes the conformance suite it reports itself unavailable (librhiAvailable), so no
 // one is given a renderer that draws only the background.
 

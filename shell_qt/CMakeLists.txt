@@ -77,6 +77,12 @@ set_tests_properties(vcad_shell_wiring PROPERTIES
 # all, which reads as the change being wrong rather than absent.
 if(TARGET cad_shaders)
   get_target_property(_shader_outputs cad_shaders CAD_SHADER_OUTPUTS)
+  # librhi's too, when it is built: otherwise the copy never re-ran for them, and asked for
+  # librhi, the shell found no shaders.
+  if(TARGET cad_librhi_shaders)
+    get_target_property(_librhi_outputs cad_librhi_shaders CAD_SHADER_OUTPUTS)
+    list(APPEND _shader_outputs ${_librhi_outputs})
+  endif()
   set(_shader_stamp "${CMAKE_CURRENT_BINARY_DIR}/shaders.stamp")
   add_custom_command(
     OUTPUT "${_shader_stamp}"
@@ -87,6 +93,9 @@ if(TARGET cad_shaders)
     COMMENT "Copying shader binaries beside vcad")
   add_custom_target(vcad_shaders ALL DEPENDS "${_shader_stamp}")
   add_dependencies(vcad_shaders cad_shaders)
+  if(TARGET cad_librhi_shaders)
+    add_dependencies(vcad_shaders cad_librhi_shaders)
+  endif()
   add_dependencies(vcad vcad_shaders)
 endif()
 

@@ -70,7 +70,13 @@ if(CAD_HAVE_LIBRHI)
   target_compile_features(cad_render_librhi PRIVATE cxx_std_23)
   target_include_directories(cad_render_librhi PRIVATE include)
   # cad_render's own public dependencies, for its headers; not cad_render itself, which links this.
-  target_link_libraries(cad_render_librhi PRIVATE rhi::rhi cad::kernel cad::naming cad::document cad::recompute cad::log)
+  target_link_libraries(cad_render_librhi PRIVATE rhi::rhi rhi::present cad::kernel cad::naming cad::document cad::recompute cad::log)
+  # The window's CAMetalLayer comes from render/src/MetalSurface.mm, as the bgfx renderer's does:
+  # one place that knows how a view gets a layer. cad_render owns it and links this library, so the
+  # two depend on each other, which CMake resolves for static libraries declared both ways.
+  if(APPLE)
+    target_link_libraries(cad_render_librhi PRIVATE cad_render)
+  endif()
   target_link_libraries(cad_render PRIVATE cad_render_librhi)
   target_compile_definitions(cad_render PRIVATE CAD_HAVE_LIBRHI=1)
 
@@ -87,6 +93,9 @@ if(CAD_HAVE_LIBRHI)
       DEPENDS "${_librhi_src}" "${CAD_LIBRHI_SHADERS}/rhi/bindless.slang" "${CAD_LIBRHI_SHADERS}/rhi/indirect.slang"
       COMMENT "Slang -> metallib: librhi scene shaders")
     add_custom_target(cad_librhi_shaders DEPENDS "${_librhi_out}/scene.metallib")
+    # As cad_shaders publishes its outputs: a shell copies shaders beside its binary when these
+    # change. Without it the copy ran only for bgfx's, and librhi's never reached any shell.
+    set_target_properties(cad_librhi_shaders PROPERTIES CAD_SHADER_OUTPUTS "${_librhi_out}/scene.metallib")
     add_dependencies(cad_render_librhi cad_librhi_shaders)
   endif()
 endif()
