@@ -80,6 +80,10 @@ struct Host {
     std::unique_ptr<Shell> shell;
     Uint64 last = 0;
     long frames = 0;
+    /// VCAD_RESIZE="900x650,1500x950": sizes the window steps through, sixty frames apart, for a
+    /// scripted check that a renderer survives being resized live.
+    std::vector<std::pair<int, int>> resizes;
+    long ticks = 0;   // every loop, unlike `frames`, which counts only under VCAD_FRAMES
     long maxFrames = 0;  // VCAD_FRAMES: quit after this many, for a scripted check; 0 = run
     bool running = true;
 
@@ -334,6 +338,16 @@ int main(int argc, char** argv) {
     if (const char* panel = std::getenv("VCAD_PANEL")) host.shell->openPanel(panel);
     if (const char* action = std::getenv("VCAD_FILE")) host.shell->fileAction(action);
     if (const char* plane = std::getenv("VCAD_SKETCH")) host.shell->sketchOn(plane);
+    if (const char* sizes = std::getenv("VCAD_RESIZE")) {
+        std::string list = sizes;
+        for (std::size_t at = 0; at < list.size();) {
+            const std::size_t end = std::min(list.find(',', at), list.size());
+            int w = 0, h = 0;
+            if (std::sscanf(list.substr(at, end - at).c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
+                host.resizes.emplace_back(w, h);
+            at = end + 1;
+        }
+    }
     SDL_StartTextInput(host.window);
     SDL_AddEventWatch(onEvent, &host);
 
@@ -342,6 +356,10 @@ int main(int argc, char** argv) {
         while (SDL_PollEvent(&e)) host.handle(e);
         host.runPosted();
         if (host.running) host.tick();  // paced by the display: the Metal layer syncs to it
+        if (!host.resizes.empty() && ++host.ticks % 60 == 0) {
+            SDL_SetWindowSize(host.window, host.resizes.front().first, host.resizes.front().second);
+            host.resizes.erase(host.resizes.begin());
+        }
     }
 
     SDL_RemoveEventWatch(onEvent, &host);

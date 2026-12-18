@@ -272,6 +272,17 @@ int main(int argc, char** argv) {
         // Inside the event loop, for the reason screenshot() gives: bringing up the renderer on the
         // main thread before app.exec() deadlocks bgfx's Metal backend.
         QTimer::singleShot(0, &window, [&window] { window.openDemoDocument(); });
+        // VCAD_RESIZE="900x650,1500x950": the window steps through those sizes, a second apart, for
+        // a scripted check that a renderer survives being resized live (its swapchain follows).
+        if (const char* sizes = std::getenv("VCAD_RESIZE")) {
+            int step = 1;
+            for (const QString& spec : QString::fromUtf8(sizes).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const auto wh = spec.split(QLatin1Char('x'));
+                if (wh.size() != 2) continue;
+                const QSize size(wh[0].toInt(), wh[1].toInt());
+                QTimer::singleShot(1000 * step++, &window, [&window, size] { window.resize(size); });
+            }
+        }
     }
     if (!shotPath.isEmpty()) {
         return screenshot(app, window, shotPath, shotTab, shotHome, shotPlugins, shotSelect,
