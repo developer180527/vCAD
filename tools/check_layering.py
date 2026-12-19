@@ -152,7 +152,9 @@ def main(root_arg: str) -> int:
         # VENDORED code only, not everything under modules/. planegcs and assetlib are third-party
         # trees we do not write; proshell is ours, and skipping the whole directory to exclude the
         # first two left the third unchecked as a side effect.
-        if any(part in {"build", "third_party", ".git"} for part in path.parts):
+        # vcpkg too: CI checks vcpkg out INSIDE the workspace, full of bgfx's own headers, which the
+        # renderer rule below (every directory outside render/) would otherwise read as ours.
+        if any(part in {"build", "third_party", ".git", "vcpkg", "vcpkg_installed"} for part in path.parts):
             continue
         if any(part in {"planegcs", "assetlib"} for part in path.parts):
             continue

@@ -201,6 +201,15 @@ std::vector<kernel::Shape> ElementMap::unnamed(const kernel::Shape& owner) const
     return out;
 }
 
+/// One named element's description in a content hash. At namespace scope, not local to
+/// contentHashUnguarded: MSVC 14.44's front end crashed on that function (C1001 in symtable.cpp, CI,
+/// 18-19 Dec), and a lambda returning std::optional of a function-local class is a construct it is
+/// known to choke on -- as is a range-for over a braced list, also gone from it.
+struct HashRecord {
+    ElementName name;
+    std::array<std::int64_t, 6> values{};
+};
+
 kernel::ShapeHash contentHashUnguarded(const kernel::Shape&, const ElementMap&);
 
 kernel::ShapeHash contentHash(const kernel::Shape& shape, const ElementMap& map) {
@@ -243,18 +252,14 @@ kernel::ShapeHash contentHashUnguarded(const kernel::Shape& shape, const Element
     // Note what this is NOT: it is not the recompute cache key. The DDC keys on
     // Engine::cacheKeyOf, which is derived from a feature's inputs -- type, version, properties,
     // upstream keys -- so a collision here has never been able to serve the wrong cached geometry.
-    struct Record {
-        ElementName name;
-        std::array<std::int64_t, 6> values{};
-    };
-    std::vector<Record> records;
+    std::vector<HashRecord> records;
 
-    const auto recordOf = [&map](const kernel::Shape& element) -> std::optional<Record> {
+    const auto recordOf = [&map](const kernel::Shape& element) -> std::optional<HashRecord> {
         auto name = map.nameOf(element);
         if (!name) return std::nullopt;   // unnamed elements are reported separately
         const TopoDS_Shape& raw = kernel::occt(const_cast<kernel::Shape&>(element));
 
-        Record record;
+        HashRecord record;
         record.name = *name;
         // The TYPE. Records are keyed by NAME and a name is unique within a shape, so this only
         // earns its place ACROSS two shapes, where one name can sit on a face in the first and on
@@ -293,14 +298,15 @@ kernel::ShapeHash contentHashUnguarded(const kernel::Shape& shape, const Element
     // Faces, then edges, then vertices. Edges and vertices carry the shape's STRUCTURE: two
     // arrangements of the same faces differ in which curves bound them and where those curves meet,
     // and nothing above the face level can see that.
-    for (const auto type : {kernel::ShapeType::Face, kernel::ShapeType::Edge,
-                            kernel::ShapeType::Vertex}) {
+    static constexpr kernel::ShapeType kElementLevels[] = {kernel::ShapeType::Face, kernel::ShapeType::Edge,
+                                                           kernel::ShapeType::Vertex};
+    for (const auto type : kElementLevels) {
         for (const auto& element : shape.subShapes(type)) {
             if (auto record = recordOf(element)) records.push_back(std::move(*record));
         }
     }
     std::sort(records.begin(), records.end(),
-              [](const Record& a, const Record& b) { return a.name < b.name; });
+              [](const HashRecord& a, const HashRecord& b) { return a.name < b.name; });
 
     std::uint64_t lanes[4] = {kFnvOffset, kFnvOffset ^ 0x1111111111111111ULL,
                               kFnvOffset ^ 0x2222222222222222ULL,

@@ -633,6 +633,15 @@ jobs:
           grep -q "renderer librhi on Vulkan" librhi.log || { echo "::error::librhi never started on Vulkan"; exit 1; }
           if grep -q "SKIPPED" librhi.log; then echo "::error::a librhi test was skipped"; exit 1; fi
 
+      - name: librhi draws the golden pictures on Vulkan
+        # The conformance test, which draws every scene on every renderer and holds each to the
+        # goldens. bgfx cannot start here and SKIPS, which is expected; librhi must not.
+        run: |
+          set -o pipefail
+          ./build/tests/cad_tests "every renderer draws the scene it is given" 2>&1 | tee goldens.log
+          if grep -q "renderer 'librhi' cannot start here" goldens.log; then echo "::error::librhi skipped the golden pictures"; exit 1; fi
+          grep -q "renderer librhi on Vulkan" goldens.log || { echo "::error::the golden pictures were not drawn by librhi on Vulkan"; exit 1; }
+
       - name: Upload what differs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -642,5 +651,6 @@ jobs:
             build/imgdiff-out/**
             configure.log
             librhi.log
+            goldens.log
           retention-days: 7
           if-no-files-found: ignore

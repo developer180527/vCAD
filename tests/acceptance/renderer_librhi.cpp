@@ -69,7 +69,10 @@ TEST_CASE("librhi is tried first, and a machine where it crashed gets bgfx", "[r
 
     // Nothing asked for: librhi, where it can start.
     {
-        app::Controller c;
+    #if defined(CAD_SHADER_DIR)
+    render::setShaderDirectory(CAD_SHADER_DIR);   // the build's shaders, from any working directory
+#endif
+    app::Controller c;
         if (auto r = c.attachRenderer(64, 48); !r) SKIP("no renderer starts here: " << r.error().message);
         if (c.renderer()->info().id != "librhi")
             SKIP("librhi cannot start here, so this machine is the fallback case: " << c.rendererAttempts().front().reason);
@@ -81,6 +84,9 @@ TEST_CASE("librhi is tried first, and a machine where it crashed gets bgfx", "[r
     const auto marker = std::filesystem::temp_directory_path() /
                         ("vcad_librhi_crashed_" + std::to_string(static_cast<long>(::getpid())));
     { std::ofstream(marker) << "crashed librhi\n"; }
+#if defined(CAD_SHADER_DIR)
+    render::setShaderDirectory(CAD_SHADER_DIR);   // the build's shaders, from any working directory
+#endif
     app::Controller c;
     c.setStartupMarker(marker);
     auto r = c.attachRenderer(64, 48);
@@ -95,6 +101,9 @@ TEST_CASE("librhi is tried first, and a machine where it crashed gets bgfx", "[r
 TEST_CASE("librhi, asked for, comes up and draws the part", "[render][librhi][gpu]") {
     if (!built()) SKIP("this build has no librhi renderer (CAD_RENDERER_LIBRHI, or no slangc)");
 
+#if defined(CAD_SHADER_DIR)
+    render::setShaderDirectory(CAD_SHADER_DIR);   // the build's shaders, from any working directory
+#endif
     app::Controller c;
     c.setPreferredRenderer("librhi");
     if (auto r = c.attachRenderer(64, 48); !r)
