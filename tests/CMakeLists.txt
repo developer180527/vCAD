@@ -195,7 +195,11 @@ if(NOT IOS)
     # A long timeout because the first run COMPILES the suite: minutes on a cold target directory,
     # seconds afterwards.
     set_tests_properties(rust_suite PROPERTIES
-      ENVIRONMENT "CAD_BUILD_DIR=${CMAKE_BINARY_DIR}"
+      # The library folder for the loader too. cad-sys's build script sets an rpath, but cargo applies
+      # rustc-link-arg to that package's own binaries only, so cad-bench's and the rest found no
+      # libcad_abi.so on Linux (CI, 19 Dec). macOS needs neither: the library's install name is
+      # its absolute path.
+      ENVIRONMENT "CAD_BUILD_DIR=${CMAKE_BINARY_DIR};LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/abi"
       LABELS "rust"
       TIMEOUT 1800)
   elseif(CAD_REQUIRE_RUST)

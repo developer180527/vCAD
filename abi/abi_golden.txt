@@ -110,7 +110,7 @@ fn cad_object_tessellate	6d7117b6bf7b2d0c
 fn cad_object_volume	5644b4e40977d8c9
 fn cad_parse_length	eddba0793e1e5d5a
 fn cad_plugin_host	be932c6fda678400
-fn cad_plugin_main	7a6c7dd21f091a8f
+fn cad_plugin_main	a9ce2e44927ae565
 fn cad_plugins_load	911e6377def25428
 fn cad_readable_extensions	f471eb8617957203
 fn cad_recompute	e2fffda8f2ba4929

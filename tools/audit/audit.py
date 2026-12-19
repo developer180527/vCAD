@@ -54,7 +54,8 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 SOURCE_SUFFIXES = {".h", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".mm"}
-SKIP_PARTS = {".git", "vcpkg_installed", "third_party", "target", "__pycache__", "node_modules"}
+# vcpkg: CI checks it out INSIDE the workspace, and its packages would be read as vCAD's layers.
+SKIP_PARTS = {".git", "vcpkg", "vcpkg_installed", "third_party", "target", "__pycache__", "node_modules"}
 
 
 @dataclass(frozen=True)

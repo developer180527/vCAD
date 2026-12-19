@@ -45,6 +45,15 @@
 #  define CAD_API __attribute__((visibility("default")))
 #endif
 
+/* The one symbol a PLUGIN exports, rather than the host: cad_plugin_main. Always dllexport on
+ * Windows -- CAD_API would make it dllimport in a plugin, which then may not define it (MSVC C2491).
+ * The host never links it; it finds it by name in the plugin it loads. */
+#if defined(_WIN32)
+#  define CAD_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#  define CAD_PLUGIN_EXPORT __attribute__((visibility("default")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -640,7 +649,7 @@ typedef struct {
 } CadPluginDesc;
 
 /* The one symbol a plugin shared library must export. */
-CAD_API const CadPluginDesc* cad_plugin_main(void);
+CAD_PLUGIN_EXPORT const CadPluginDesc* cad_plugin_main(void);
 
 /* =====================================================================================
  * Session API

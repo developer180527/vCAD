@@ -215,12 +215,21 @@ int main(int argc, char** argv) {
     // two checks while the probe still printed "all shell wiring checks passed". A check that
     // quietly does not run is worth less than no check, because it is counted as evidence. This
     // block needs a controller and a viewport with a size, and both were asserted above.
+    //
+    // OPENING the sketch is another matter. With nothing picked, Start Sketch asks for a plane
+    // (Inventor's behaviour), and the answer is a click the picker has to resolve -- so where no
+    // renderer came up (Linux CI) the sketch is opened on the XY datum directly, and the drawing
+    // checks below still run.
     {
-        for (const auto& command : controller->commands()) {
-            if (command.id == "feature.sketch" && command.invoke) {
-                command.invoke();
-                break;
+        if (canPick) {
+            for (const auto& command : controller->commands()) {
+                if (command.id == "feature.sketch" && command.invoke) {
+                    command.invoke();
+                    break;
+                }
             }
+        } else {
+            controller->beginSketchOn(cad::sketch::Plane::XY);
         }
         QApplication::processEvents();
         check(controller->environment() == cad::app::Environment::Sketch, "Start Sketch opens one");

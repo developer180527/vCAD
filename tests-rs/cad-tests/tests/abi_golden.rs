@@ -184,8 +184,8 @@ fn statement_name(statement: &str) -> Option<String> {
         }
     }
 
-    // CAD_API <ret> name(args);
-    if s.contains("CAD_API") {
+    // CAD_API <ret> name(args); and the one function a plugin exports, under its own macro.
+    if s.contains("CAD_API") || s.contains("CAD_PLUGIN_EXPORT") {
         let before_paren = s.split('(').next()?;
         let name = before_paren
             .trim()

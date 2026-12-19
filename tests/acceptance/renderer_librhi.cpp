@@ -110,7 +110,12 @@ TEST_CASE("librhi, asked for, comes up and draws the part", "[render][librhi][gp
         SKIP("librhi cannot start here: " << r.error().message << " (" << r.error().detail << ")");
     REQUIRE(c.renderer() != nullptr);
     CHECK(c.renderer()->info().id == "librhi");
-    CHECK(c.rendererName().find("Metal") != std::string::npos);   // the only backend on this platform today
+    // The API it is on: Metal on Apple, Vulkan on Linux (CI's lavapipe), never librhi's Null.
+#if defined(__APPLE__)
+    CHECK(c.rendererName().find("Metal") != std::string::npos);
+#else
+    CHECK(c.rendererName().find("Vulkan") != std::string::npos);
+#endif
 
     // A document with a part in it, in view: its meshes are uploaded on every change.
     for (const auto& cmd : c.commands())

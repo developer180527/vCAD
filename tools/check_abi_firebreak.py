@@ -78,7 +78,8 @@ MACRO_DEF = re.compile(r"^#define\s+([A-Z_][A-Z0-9_]*)\(\s*([a-zA-Z_]\w*)\s*,(.*
                        re.MULTILINE | re.DOTALL)
 MACRO_USE = re.compile(r"^([A-Z_][A-Z0-9_]*)\(\s*(cad_[a-z0-9_]+)\s*,", re.MULTILINE)
 
-EXPORT_DECL = re.compile(r"^CAD_API\b[^;(]*?\b(cad_[a-z0-9_]+)\s*\(", re.MULTILINE)
+# CAD_API, or CAD_PLUGIN_EXPORT for the one function a plugin exports (cad_plugin_main).
+EXPORT_DECL = re.compile(r"^(?:CAD_API|CAD_PLUGIN_EXPORT)\b[^;(]*?\b(cad_[a-z0-9_]+)\s*\(", re.MULTILINE)
 DEFINITION = re.compile(r"^[A-Za-z_][\w:<>*& ]*?\b(cad_[a-z0-9_]+)\s*\(", re.MULTILINE)
 
 

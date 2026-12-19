@@ -135,4 +135,4 @@ const CadPluginDesc g_desc = {
 
 }  // namespace
 
-extern "C" CAD_API const CadPluginDesc* cad_plugin_main(void) { return &g_desc; }
+extern "C" CAD_PLUGIN_EXPORT const CadPluginDesc* cad_plugin_main(void) { return &g_desc; }
