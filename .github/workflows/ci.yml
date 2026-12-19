@@ -115,6 +115,9 @@ jobs:
     needs: lint
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180     # a COLD OCCT build is slow; cached runs are minutes
+    # A job marked `allowed_to_fail` reports its result but does not fail the run. Only for a cause
+    # outside this repository, with the reason beside the flag, and removed when it is gone.
+    continue-on-error: ${{ matrix.allowed_to_fail == true }}
     strategy:
       fail-fast: false       # one platform failing must not hide the others
       matrix:
@@ -158,6 +161,10 @@ jobs:
             expect_shell: true
           - name: Windows arm64 (MSVC)
             os: windows-11-arm
+            # The ARM image's MSVC crashes (C1001) compiling OCCT inside vcpkg -- a compiler bug in a
+            # third-party build, not vCAD's code (CI, 18 Dec). Non-blocking until a newer image
+            # compiles OCCT; then delete this line.
+            allowed_to_fail: true
             preset: RelWithDebInfo
             triplet: arm64-windows
             msvc_arch: arm64
