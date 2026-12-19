@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 
 namespace cad::app {

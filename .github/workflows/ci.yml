@@ -292,7 +292,8 @@ jobs:
         if: matrix.qt_via == 'aqt'
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.*'
+          # 6.9: proshell's macOS chrome uses Qt::ExpandedClientAreaHint, new in 6.9.
+          version: '6.9.*'
           arch: ${{ matrix.qt_arch }}
           cache: true
 

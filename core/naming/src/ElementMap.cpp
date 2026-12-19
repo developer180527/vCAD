@@ -319,10 +319,15 @@ kernel::ShapeHash contentHashUnguarded(const kernel::Shape& shape, const Element
     // The COUNTS, per level. Nearly free, and they also separate two shapes that differ only by an
     // element nobody could name -- which the record loop skips and would otherwise say nothing
     // about at all.
-    for (const auto type : {kernel::ShapeType::CompSolid, kernel::ShapeType::Solid,
-                            kernel::ShapeType::Shell, kernel::ShapeType::Face,
-                            kernel::ShapeType::Wire, kernel::ShapeType::Edge,
-                            kernel::ShapeType::Vertex}) {
+    //
+    // A named array, not a braced list in the loop: MSVC 14.44's front end crashed on this function
+    // (C1001 in symtable.cpp, CI, 18 Dec) and a range-for over an initializer_list of enumerators is
+    // the construct here it is known to choke on.
+    static constexpr kernel::ShapeType kLevels[] = {kernel::ShapeType::CompSolid, kernel::ShapeType::Solid,
+                                                    kernel::ShapeType::Shell,     kernel::ShapeType::Face,
+                                                    kernel::ShapeType::Wire,      kernel::ShapeType::Edge,
+                                                    kernel::ShapeType::Vertex};
+    for (const auto type : kLevels) {
         mix(lanes[0], static_cast<std::uint64_t>(shape.subShapes(type).size()));
     }
     mix(lanes[0], static_cast<std::uint64_t>(records.size()));
